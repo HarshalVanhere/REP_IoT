@@ -930,6 +930,7 @@ export default function OeeReportPage({ authToken, machines = [], reasonCodes = 
         machineName={machineName}
         date={selectedDetail?.date}
         shift={selectedDetail?.shift}
+        generatedBy={generatedBy}
         onAuthError={onAuthError}
       />
 
