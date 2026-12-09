@@ -1,4 +1,5 @@
 import db from '../config/db.js';
+import { productionPulseFilter } from './productionPulseFilter.js';
 import { PREDEFINED_REASONS, PLANNED_REASONS } from '../config/reasonCodes.js';
 import { getShiftForTimestamp, getCurrentShiftStart, getShiftWindow, buildPlantDateTime, toDateOnlyString } from '../config/shifts.js';
 
@@ -537,7 +538,7 @@ export async function calculateOEE(machineId) {
     } else {
       // 1. Fetch last cycle time (limit 1), ignoring any pulse that predates the last Stop
       const [lastPulseRows] = await db.query(
-        'SELECT cycle_time FROM pulses WHERE machine_id = ? AND (? IS NULL OR timestamp > ?) ORDER BY timestamp DESC LIMIT 1',
+        `SELECT cycle_time FROM pulses WHERE machine_id = ? AND (? IS NULL OR timestamp > ?)${await productionPulseFilter(db)} ORDER BY timestamp DESC LIMIT 1`,
         [machineId, lastCycleResetAt, lastCycleResetAt]
       );
       if (lastPulseRows.length > 0) {
@@ -551,7 +552,7 @@ export async function calculateOEE(machineId) {
           COALESCE(SUM(CASE WHEN HOUR(timestamp)*60 + MINUTE(timestamp) >= 930 AND HOUR(timestamp)*60 + MINUTE(timestamp) < 1440 THEN 1 ELSE 0 END), 0) as shiftB,
           COALESCE(SUM(CASE WHEN HOUR(timestamp)*60 + MINUTE(timestamp) < 420 THEN 1 ELSE 0 END), 0) as shiftC
          FROM pulses 
-         WHERE machine_id = ? AND timestamp >= ?`,
+         WHERE machine_id = ? AND timestamp >= ?${await productionPulseFilter(db)}`,
         [machineId, midnight]
       );
       if (shiftRows.length > 0) {

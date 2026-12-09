@@ -1,3 +1,4 @@
+import { fleetSyncAllowed } from '../services/fleetProfile.js';
 import jwt from 'jsonwebtoken';
 import { logger } from '../utils/logger.js';
 
@@ -66,9 +67,16 @@ export function requireRole(...roles) {
 /**
  * Machine-to-machine auth for the edge-gateway sync endpoint - not a user session.
  */
-export function requireSyncKey(req, res, next) {
+export async function requireSyncKey(req, res, next) {
+  if (process.env.FLEET_PROFILE_DIR) {
+    try {
+      if (await fleetSyncAllowed(req, process.env.FLEET_PROFILE_DIR)) return next();
+    } catch { /* Unknown machine, unreadable profile or invalid payload */ }
+    return res.status(401).json({ error: 'Invalid machine credentials or sync scope' });
+  }
   const expected = process.env.SYNC_API_KEY;
   if (!expected) {
+    if (process.env.NODE_ENV === 'production') return res.status(503).json({ error: 'Sync authentication unavailable' });
     logger.warn('SYNC_API_KEY is not set - /api/sync/data is unprotected. Set SYNC_API_KEY on both cloud and gateway.');
     return next();
   }

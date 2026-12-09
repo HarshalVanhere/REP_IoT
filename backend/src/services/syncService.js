@@ -1,70 +1,17 @@
 import db from '../config/db.js';
-import http from 'http';
-import https from 'https';
-import { URL } from 'url';
+import { syncHttpRequest as request } from './syncHttpRequest.js';
 import { logger } from '../utils/logger.js';
 import { handleStatusMessage } from './mqttService.js';
 import { resetProductionCounters } from './productionRecordService.js';
 import { sendSerialCommand } from './serialService.js';
 import { withMachineLock } from '../utils/machineLock.js';
+import { syncUncertainBatch } from './uncertainArchiveSync.js';
+import { selectPendingPulses } from './syncPulseSelection.js';
+import { syncClockIncidents } from './clockIncidentSync.js';
+import { syncProductionCorrections } from './productionCorrection.js';
 
 let syncIntervalId = null;
 let isSyncing = false; // Prevent overlapping runs
-
-/**
- * Simple HTTP/HTTPS client helper for maximum compatibility across Node.js versions
- */
-function request(urlStr, options, postData) {
-  return new Promise((resolve, reject) => {
-    try {
-      const url = new URL(urlStr);
-      const client = url.protocol === 'https:' ? https : http;
-      
-      const reqOptions = {
-        hostname: url.hostname,
-        port: url.port || (url.protocol === 'https:' ? 443 : 80),
-        path: url.pathname + url.search,
-        method: options.method || 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(options.headers || {})
-        }
-      };
-
-      const req = client.request(reqOptions, (res) => {
-        let data = '';
-        res.on('data', (chunk) => {
-          data += chunk;
-        });
-        res.on('end', () => {
-          resolve({
-            ok: res.statusCode >= 200 && res.statusCode < 300,
-            status: res.statusCode,
-            text: () => Promise.resolve(data),
-            json: () => {
-              try {
-                return Promise.resolve(JSON.parse(data));
-              } catch (e) {
-                return Promise.reject(new Error(`Failed to parse JSON: ${data}`));
-              }
-            }
-          });
-        });
-      });
-
-      req.on('error', (err) => {
-        reject(err);
-      });
-
-      if (postData) {
-        req.write(typeof postData === 'string' ? postData : JSON.stringify(postData));
-      }
-      req.end();
-    } catch (err) {
-      reject(err);
-    }
-  });
-}
 
 /**
  * Starts the background sync service if configured as an Edge Gateway
@@ -78,6 +25,10 @@ export function startSyncService() {
     return;
   }
 
+  if (!process.env.GATEWAY_MACHINE_ID) {
+    logger.error('Edge synchronization requires a configured machine identity');
+    return;
+  }
   if (!cloudUrl) {
     logger.error('❌ Sync service error: CLOUD_BACKEND_URL is not set!');
     return;
@@ -95,6 +46,37 @@ export function startSyncService() {
     } catch (err) {
       // Log errors quietly to avoid bloating console in offline mode
       logger.warn(`🔄 Sync offline: Cloud unavailable (${err.message})`);
+    }
+
+    if (process.env.NODE_ENV === 'production' && process.env.PULSE_V2_PRODUCTION_ENABLE === 'true' && process.env.SYNC_API_KEY) {
+      try {
+        await syncProductionCorrections(db, async correction => {
+          const response = await request(`${cloudUrl.replace(/\/$/, '')}/api/sync/production-correction`,
+            { method: 'POST', headers: { 'x-sync-key': process.env.SYNC_API_KEY } }, correction);
+          if (!response.ok) throw new Error(`Correction endpoint returned ${response.status}`);
+          return response.json();
+        });
+      } catch (error) { logger.warn(`Production correction synchronization failed: ${error.message}`); }
+      try {
+        await syncClockIncidents(db, async payload => {
+          const response = await request(`${cloudUrl.replace(/\/$/, '')}/api/sync/clock-incidents`,
+            { method: 'POST', headers: { 'x-sync-key': process.env.SYNC_API_KEY } }, payload);
+          if (!response.ok) throw new Error(`Clock incident endpoint returned ${response.status}`);
+          return response.json();
+        });
+      } catch (error) { logger.warn(`Clock incident synchronization failed: ${error.message}`); }
+    }
+
+    if ((process.env.PULSE_V2_EVENT_INGEST_ENABLE === 'true' ||
+        (['test', 'development'].includes(process.env.NODE_ENV) && process.env.PULSE_V2_ARCHIVE_TEST === 'true')) && process.env.SYNC_API_KEY) {
+      try {
+        await syncUncertainBatch(db, async (events) => {
+          const response = await request(`${cloudUrl.replace(/\/$/, '')}/api/sync/uncertain-pulses`,
+            { method: 'POST', headers: { 'x-sync-key': process.env.SYNC_API_KEY } }, { events });
+          if (!response.ok) throw new Error(`Archive endpoint returned ${response.status}`);
+          return response.json();
+        });
+      } catch (err) { logger.warn(`Archive synchronization failed: ${err.message}`); }
     }
 
     try {
@@ -242,13 +224,11 @@ async function pullMachineConfig(cloudUrl) {
  */
 async function synchronizeData(cloudUrl) {
   // 1. Fetch unsynced pulses (batch of 50)
-  const [pulses] = await db.query(
-    'SELECT id, machine_id, timestamp, cycle_time, is_good, part_schedule_id FROM pulses WHERE synced = 0 ORDER BY id ASC LIMIT 50'
-  );
+  const [pulses] = await selectPendingPulses(db, process.env.GATEWAY_MACHINE_ID);
 
   // 2. Fetch unsynced status logs (batch of 50)
   const [statusLogs] = await db.query(
-    'SELECT id, machine_id, status, start_time, end_time, downtime_reason, operator_id, part_name FROM status_logs WHERE synced = 0 ORDER BY id ASC LIMIT 50'
+    'SELECT id, machine_id, status, start_time, end_time, downtime_reason, operator_id, part_name FROM status_logs WHERE synced = 0 AND machine_id = ? ORDER BY id ASC LIMIT 50', [process.env.GATEWAY_MACHINE_ID]
   );
 
   if (pulses.length === 0 && statusLogs.length === 0) {
@@ -273,6 +253,7 @@ async function synchronizeData(cloudUrl) {
   }
 
   const result = await res.json();
+  if (!result || result.success !== true) throw new Error('Sync response did not confirm successful commit');
   logger.info(`✅ Sync: Uploaded batch. Cloud response:`, result);
 
   // 4. Mark uploaded data as synced in local DB

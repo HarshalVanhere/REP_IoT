@@ -1,4 +1,5 @@
 import express from 'express';
+import { runTransaction } from '../services/transactionRetry.js';
 import bcrypt from 'bcryptjs';
 import db from '../config/db.js';
 import { calculateOEE } from '../services/oeeCalculator.js';
@@ -12,8 +13,155 @@ import { getShiftForTimestamp, toDateOnlyString, getShiftWindow, SHIFT_NAMES } f
 import { logger } from '../utils/logger.js';
 import { withMachineLock } from '../utils/machineLock.js';
 import { buildOeeReportRows, buildDowntimeReport, buildHourlyBreakdown, buildPlantSummary } from '../services/reportingService.js';
+import { ingestUncertainBatch } from '../services/uncertainArchiveSync.js';
+import { syncVerifiedPulse } from '../services/syncVerifiedPulse.js';
+import { productionPulsePolicy } from '../services/productionPulsePolicy.js';
+import { acceptanceStatus } from '../services/acceptanceStatus.js';
+import { databaseClockAligned, recordExternalClockIncident, clearExternalClockIncident, ensureExternalClockSession, lockExternalClockSession } from '../services/clockIncidentLedger.js';
+import { ingestClockIncidents } from '../services/clockIncidentSync.js';
+import { clockIncidentHandler } from '../services/clockIncidentRoute.js';
+import { applyProductionCorrection } from '../services/productionCorrection.js';
+import { forwardGatewayCommand } from '../services/gatewayCommandTransport.js';
+import { executeGatewayCommand } from '../services/gatewayCommandExecution.js';
+import { verifyGatewayCommand } from '../services/gatewayCommandAuth.js';
+import { createGatewayChallengeStore } from '../services/gatewayChallenge.js';
+import { performance } from 'node:perf_hooks';
 
 const router = express.Router();
+const gatewayChallenges = createGatewayChallengeStore();
+
+router.post('/gateway/challenge', (req, res) => {
+  if (process.env.GATEWAY_CONTROL_ENABLE !== 'true' || process.env.IS_EDGE_GATEWAY !== 'true') return res.sendStatus(403);
+  try {
+    const challenge = gatewayChallenges.issue(process.env.GATEWAY_MACHINE_ID, process.env.GATEWAY_CONTROL_KEY, req.body?.proof);
+    return challenge ? res.json({ challenge }) : res.sendStatus(403);
+  } catch { return res.sendStatus(403); }
+});
+
+// Each gateway has its own secret; the central dashboard authenticates its
+// user before signing. TLS must terminate on a trusted local proxy or server.
+router.post('/gateway/control', async (req, res) => {
+  if (process.env.GATEWAY_CONTROL_ENABLE !== 'true' || process.env.IS_EDGE_GATEWAY !== 'true' || !process.env.GATEWAY_CONTROL_KEY || !process.env.GATEWAY_MACHINE_ID)
+    return res.status(403).json({ error: 'Gateway control unavailable' });
+  if (!/^\d+$/.test(process.env.GATEWAY_CONTROL_MAX_CLOCK_SKEW_MS || '') || Number(process.env.GATEWAY_CONTROL_MAX_CLOCK_SKEW_MS) > 2000)
+    return res.status(403).json({ error: 'Gateway clock bound unavailable' });
+  const command = req.body;
+  try {
+  if (!verifyGatewayCommand(command, { machineId: process.env.GATEWAY_MACHINE_ID, key: process.env.GATEWAY_CONTROL_KEY,
+    maxClockSkewMs: Number(process.env.GATEWAY_CONTROL_MAX_CLOCK_SKEW_MS) })) return res.status(403).json({ error: 'Invalid gateway command' });
+  const deadline = gatewayChallenges.consume(command.challenge);
+  if (deadline === null) return res.status(403).json({ error: 'Gateway command challenge expired' });
+  const result = await executeGatewayCommand({ db, command, machineId: process.env.GATEWAY_MACHINE_ID,
+    key: process.env.GATEWAY_CONTROL_KEY, maxClockSkewMs: Number(process.env.GATEWAY_CONTROL_MAX_CLOCK_SKEW_MS), withLock: withMachineLock, deadline, monotonic: () => performance.now(),
+    authorizeResume: async c => {
+      if (!await productionPulsePolicy(db, c.machineId)) return false;
+      const [rows] = await db.query('SELECT active_schedule_id FROM machines WHERE id = ?', [c.machineId]);
+      return !!rows[0]?.active_schedule_id && rows[0].active_schedule_id === c.scheduleId;
+    },
+    send: sendSerialCommand,
+    onAcknowledged: async c => {
+      if (c.command === 'stop') await handleStatusMessage(c.machineId, 'Stopped');
+      else await handleResumeMessage(c.machineId, c.reason, c.operatorId);
+      await recordAuditLog(c.actor, c.command === 'stop' ? 'MACHINE_STOP' : 'MACHINE_RESUME', c.machineId, c.reason);
+    }
+  });
+  return res.json({ id: command?.id, status: result.status });
+  } catch (error) {
+    logger.error('Gateway command processing failed:', error.message);
+    return res.status(500).json({ error: 'Gateway command processing failed' });
+  }
+});
+
+async function forwardControl(req, res, command, scheduleId = null) {
+  try {
+    const result = await forwardGatewayCommand({ machineId: req.params.id, command, scheduleId,
+      reason: command === 'resume' ? req.body?.reason : null,
+      operatorId: command === 'resume' ? req.body?.operatorId ?? null : null, actor: req.user.loginId });
+    if (result.status === 'acknowledged') return res.json({ success: true, message: `Gateway acknowledged ${command} command` });
+    if (result.status === 'rejected') return res.status(403).json({ error: 'Gateway rejected the command' });
+    return res.status(504).json({ error: 'Command outcome unknown; verify the machine state before further action' });
+  } catch (error) { return res.status(503).json({ error: error.message }); }
+}
+
+// Corrections are authorized on the owning gateway; central accepts only the
+// gateway's commit-confirmed outbox. A retry must reuse the same correctionId.
+router.post('/machines/:machineId/production-corrections', requireAuth, requireRole('Supervisor', 'Admin'), async (req, res) => {
+  if (process.env.IS_EDGE_GATEWAY !== 'true' || process.env.GATEWAY_MACHINE_ID !== req.params.machineId ||
+      !await productionPulsePolicy(db, req.params.machineId)) return res.status(403).json({ error: 'Production correction is not enabled on this gateway' });
+  if (req.body?.confirm !== true) return res.status(400).json({ error: 'Explicit correction confirmation is required' });
+  const correction = { correctionId: req.body.correctionId, eventId: req.body.eventId, machineId: req.params.machineId,
+    action: req.body.action, reason: req.body.reason, authorizedBy: req.user.loginId };
+  try {
+    const result = await applyProductionCorrection(db, correction);
+    await broadcastProductionCorrection(correction.machineId);
+    return res.json({ success: true, correctionId: correction.correctionId, ...result });
+  } catch (error) { logger.warn(`Production correction rejected: ${error.message}`); return res.status(409).json({ error: 'Correction could not be safely applied' }); }
+});
+
+router.get('/machines/:machineId/production-corrections', requireAuth, requireRole('Supervisor', 'Admin'), async (req, res) => {
+  try {
+    const [rows] = await db.query('SELECT correction_id,event_id,machine_id,action,reason,authorized_by,created_at,central_synced FROM v2_production_corrections WHERE machine_id=? ORDER BY sequence_id DESC LIMIT 200', [req.params.machineId]);
+    return res.json(rows);
+  } catch (error) { logger.error(`Production correction history unavailable: ${error.message}`); return res.status(500).json({ error: 'Correction history unavailable' }); }
+});
+
+router.post('/sync/production-correction', requireSyncKey, async (req, res) => {
+  if (process.env.NODE_ENV !== 'production' || process.env.IS_EDGE_GATEWAY === 'true' || !(process.env.SYNC_API_KEY || (process.env.IS_EDGE_GATEWAY === 'false' && process.env.FLEET_PROFILE_DIR)) ||
+      process.env.PULSE_V2_PRODUCTION_ENABLE !== 'true') return res.status(403).json({ error: 'Production correction sync unavailable' });
+  try {
+    const correction = req.body;
+    const policy = await productionPulsePolicy(db, correction?.machineId);
+    if (!policy) return res.status(403).json({ error: 'Production acceptance unavailable' });
+    const original = correction.originalPulse;
+    if (original && (original.event_firmware_build_id !== policy.firmwareBuildId || Number(original.event_drift_ppm) !== policy.driftPpm ||
+        original.event_uncertainty_ms == null || Number(original.event_uncertainty_ms) > policy.maxUncertaintyMs))
+      return res.status(403).json({ error: 'Original event firmware or clock evidence is not accepted' });
+    const result = await applyProductionCorrection(db, correction, { central: true, originalPulse: original });
+    await broadcastProductionCorrection(correction.machineId);
+    return res.json({ success: true, correctionId: correction.correctionId, ...result });
+  } catch (error) { logger.warn(`Production correction sync rejected: ${error.message}`); return res.status(409).json({ error: 'Correction could not be safely synchronized' }); }
+});
+
+// Preserve audit evidence even when production attribution is unavailable.
+// Incident audits can block counting, but never authorize it or change counts.
+router.post('/sync/clock-incidents', requireSyncKey, clockIncidentHandler(db, ingestClockIncidents));
+
+router.get('/clock-incidents/:machineId', requireAuth, async (req, res) => {
+  try {
+    const [incidents] = await db.query('SELECT * FROM v2_clock_incidents WHERE machine_id=? ORDER BY created_at DESC LIMIT 100', [req.params.machineId]);
+    return res.json(incidents);
+  } catch (error) { logger.error('Clock incident query failed:', error.message); return res.status(500).json({ error: 'Clock incident query failed' }); }
+});
+
+router.get('/clock-incidents/:machineId/:incidentId/events', requireAuth, async (req, res) => {
+  try {
+    const [events] = await db.query('SELECT * FROM v2_clock_event_audits WHERE machine_id=? AND incident_id=? ORDER BY event_id LIMIT 500', [req.params.machineId, req.params.incidentId]);
+    return res.json(events);
+  } catch (error) { logger.error('Clock audit query failed:', error.message); return res.status(500).json({ error: 'Clock audit query failed' }); }
+});
+
+// Archive ingestion never counts or reconciles V2 events. Production may enable
+// this durable, separately classified feed before the later control acceptance.
+router.post('/sync/uncertain-pulses', requireSyncKey, async (req, res) => {
+  const enabled = process.env.PULSE_V2_EVENT_INGEST_ENABLE === 'true' ||
+    (['test', 'development'].includes(process.env.NODE_ENV) && process.env.PULSE_V2_ARCHIVE_TEST === 'true');
+  if (!enabled || !(process.env.SYNC_API_KEY || (process.env.IS_EDGE_GATEWAY === 'false' && process.env.FLEET_PROFILE_DIR))) {
+    return res.status(403).json({ error: 'Archive sync unavailable' });
+  }
+  try {
+    const result = await ingestUncertainBatch(db, req.body?.events);
+    for (const machineId of new Set(req.body.events.map(event => event.machineId))) {
+      try {
+        const [rows] = await db.query("SELECT COUNT(*) AS count FROM uncertain_pulse_events u WHERE u.machine_id=? AND u.resolution='uncertain' AND NOT EXISTS (SELECT 1 FROM pulses p WHERE p.event_id=u.event_id)", [machineId]);
+        wsBroadcastCallback?.({ type: 'V2_UNCERTAIN_PULSE', machineId, provisional_count: Number(rows[0]?.count || 0) });
+      } catch (error) { logger.warn(`Provisional dashboard refresh failed: ${error.message}`); }
+    }
+    return res.json(result);
+  } catch (err) {
+    logger.error('Uncertain archive sync failed:', err.message);
+    return res.status(500).json({ error: 'Archive sync failed' });
+  }
+});
 
 /**
  * Fetch all machines with real-time OEE metrics
@@ -24,9 +172,21 @@ router.get('/machines', requireAuth, async (req, res) => {
 
     const enrichedMachines = await Promise.all(
       machines.map(async (machine) => {
+        let provisionalCount = null;
+        if (process.env.PULSE_V2_EVENT_INGEST_ENABLE === 'true') {
+          const [provisional] = await db.query(
+            "SELECT COUNT(*) AS count FROM uncertain_pulse_events u WHERE u.machine_id=? AND u.resolution='uncertain' AND NOT EXISTS (SELECT 1 FROM pulses p WHERE p.event_id=u.event_id)",
+            [machine.id]
+          );
+          provisionalCount = Number(provisional[0]?.count || 0);
+        }
         const metrics = await calculateOEE(machine.id);
         return {
           ...machine,
+          acceptance: await acceptanceStatus(String(machine.id)),
+          // This is deliberately displayed separately: it is not a production
+          // count and is excluded from OEE, PPC and downtime calculations.
+          provisional_count: provisionalCount,
           metrics
         };
       })
@@ -61,6 +221,7 @@ router.get('/machines/:id/history', requireAuth, async (req, res) => {
  * Stop machine (Operator touchscreen interface action)
  */
 router.post('/machines/:id/stop', requireAuth, requireRole('Operator', 'Supervisor', 'Admin'), async (req, res) => {
+  if (process.env.IS_EDGE_GATEWAY !== 'true') return forwardControl(req, res, 'stop');
   const machineId = req.params.id;
   try {
     // Serialized against the watchdog's stale-pulse auto-stop and the sync client's schedule
@@ -74,7 +235,7 @@ router.post('/machines/:id/stop', requireAuth, requireRole('Operator', 'Supervis
       await recordAuditLog(req.user.loginId, 'MACHINE_STOP', machineId);
     });
 
-    res.json({ success: true, message: `CNC Machine ${machineId} status set to Stopped (Confirmed by hardware)` });
+    res.json({ success: true, message: `CNC Machine ${machineId} stop command acknowledged by gateway` });
   } catch (err) {
     logger.error(`API Error: POST /machines/${machineId}/stop:`, err.message);
     res.status(500).json({ error: `Failed to stop CNC machine: ${err.message}` });
@@ -89,12 +250,14 @@ router.post('/machines/:id/stop', requireAuth, requireRole('Operator', 'Supervis
 router.post('/machines/:id/reset-count', requireAuth, requireRole('Supervisor', 'Admin'), async (req, res) => {
   const machineId = req.params.id;
   try {
+    await withMachineLock(machineId, async () => {
     await resetProductionCounters(machineId, 'manual_reset', req.user.loginId);
     // Stamped so the edge gateway's sync loop can tell a reset happened and mirror it onto
     // its own local counters - without this, a cloud-triggered reset only ever affects the
     // cloud's mirror of the count, since the gateway is what actually increments it live.
     await db.query('UPDATE machines SET last_manual_reset_at = NOW() WHERE id = ?', [machineId]);
     await recordAuditLog(req.user.loginId, 'MACHINE_COUNT_RESET', machineId);
+    });
     res.json({ success: true, message: `Production counters reset for machine ${machineId}` });
   } catch (err) {
     logger.error(`API Error: POST /machines/${machineId}/reset-count:`, err.message);
@@ -126,6 +289,22 @@ router.get('/machines/:id/production-records', requireAuth, async (req, res) => 
 router.post('/machines/:id/resume', requireAuth, requireRole('Operator', 'Supervisor', 'Admin'), async (req, res) => {
   const machineId = req.params.id;
   const { reason, operatorId } = req.body;
+
+  if (!reason) return res.status(400).json({ error: 'Downtime reason is required to resume production' });
+
+  // A resume energizes the physical interlock. Keep that path closed until
+  // the independently signed acceptance confirms the mandatory interlock.
+  if (!await productionPulsePolicy(db, machineId)) {
+    return res.status(403).json({ error: 'Machine control is disabled pending mandatory interlock acceptance' });
+  }
+
+  if (process.env.IS_EDGE_GATEWAY !== 'true') {
+    try {
+      const [rows] = await db.query('SELECT active_schedule_id FROM machines WHERE id = ?', [machineId]);
+      if (!rows[0]?.active_schedule_id) return res.status(409).json({ error: 'No active PPC schedule' });
+      return forwardControl(req, res, 'resume', rows[0].active_schedule_id);
+    } catch { return res.status(503).json({ error: 'PPC schedule unavailable' }); }
+  }
 
   if (!reason) {
     return res.status(400).json({ error: 'Downtime reason is required to resume production' });
@@ -168,7 +347,7 @@ router.post('/machines/:id/resume', requireAuth, requireRole('Operator', 'Superv
       return res.status(400).json({ error: 'No part is scheduled. Please schedule the part first from the PPC Engineer login.' });
     }
 
-    res.json({ success: true, message: `CNC Machine ${machineId} resumed in Running state (Confirmed by hardware)` });
+    res.json({ success: true, message: `CNC Machine ${machineId} resume command acknowledged by gateway` });
   } catch (err) {
     logger.error(`API Error: POST /machines/${machineId}/resume:`, err.message);
     res.status(500).json({ error: `Failed to resume CNC machine: ${err.message}` });
@@ -724,6 +903,13 @@ let wsBroadcastCallback = null;
 router.setBroadcastCallback = (cb) => {
   wsBroadcastCallback = cb;
 };
+async function broadcastProductionCorrection(machineId) {
+  if (!wsBroadcastCallback) return;
+  try {
+    const [rows] = await db.query('SELECT production_count,good_count,scrap_count,last_pulse,status FROM machines WHERE id=?', [machineId]);
+    if (rows[0]) wsBroadcastCallback({ type: 'SYNC_UPDATE', machineId, ...rows[0], metrics: await calculateOEE(machineId) });
+  } catch (error) { logger.error(`Correction dashboard refresh failed: ${error.message}`); }
+}
 
 /**
  * Edge Gateway pulls its own machine's live planning config (target, ideal cycle time,
@@ -773,7 +959,7 @@ router.post('/sync/data', requireSyncKey, async (req, res) => {
   const machineIds = [...new Set([
     ...pulses.map((p) => p.machine_id),
     ...statusLogs.map((l) => l.machine_id)
-  ])];
+  ])].sort();
 
   const withMachineLocks = (ids, fn) => {
     if (ids.length === 0) return fn();
@@ -781,228 +967,284 @@ router.post('/sync/data', requireSyncKey, async (req, res) => {
     return withMachineLock(first, () => withMachineLocks(rest, fn));
   };
 
-  const connection = await db.getConnection();
+  // Establish central sessions before opening the batch transaction to avoid
+  // waiting on a machine row already locked by this same batch.
+  if (process.env.NODE_ENV === 'production') {
+    try {
+      const identifiedMachines = [...new Set(pulses.filter(p => p.event_id != null).map(p => p.machine_id))].sort();
+      for (const id of identifiedMachines) {
+        const policy = await productionPulsePolicy(db, id);
+        if (policy && await databaseClockAligned(db)) await ensureExternalClockSession(db, id);
+      }
+    } catch (error) {
+      logger.error('Central clock session setup failed:', error.message);
+      return res.status(503).json({ error: 'Central clock session unavailable' });
+    }
+  }
+
+  let centralClockFaultMachine = null, centralClockFaultReason = 'database_clock_invalid';
   try {
     await withMachineLocks(machineIds, async () => {
-    await connection.beginTransaction();
+      await runTransaction(db, async connection => {
+        const policies = new Map();
 
-    // 1. Process batch pulses
-    const latestPulseTimeByMachine = new Map();
-    for (const pulse of pulses) {
-      const pulseTime = new Date(pulse.timestamp);
-      pulseTime.setMilliseconds(0);
+        // 1. Process batch pulses
+        const latestPulseTimeByMachine = new Map();
+        for (const pulse of pulses) {
+          const pulseTime = new Date(pulse.timestamp);
 
-      // Track the freshest pulse timestamp per machine in this batch (even for pulses that
-      // turn out to be duplicates below) - used after the status log pass to detect a machine
-      // the Edge Gateway has proven is actually Running via real telemetry (it never sends a
-      // pulse for a machine whose local status is Stopped - see handlePulseMessage) but whose
-      // last known status_logs entry on the cloud says otherwise.
-      const prevLatest = latestPulseTimeByMachine.get(pulse.machine_id);
-      if (!prevLatest || pulseTime.getTime() > prevLatest) {
-        latestPulseTimeByMachine.set(pulse.machine_id, pulseTime.getTime());
-      }
+          // Identified v2 events have already been attributed at the edge. They do
+          // not trigger the legacy inference that a pulse proves current Running.
+          if (pulse.event_id != null) {
+            // The historical and clock evidence path is still under validation.
+            // Fail the whole batch so the gateway retains the event for retry.
+            if (process.env.NODE_ENV === 'production') {
+              let policy = policies.get(pulse.machine_id);
+              if (!policy) {
+                policy = await productionPulsePolicy(connection, pulse.machine_id);
+                policies.set(pulse.machine_id, policy);
+              }
+              if (!policy) { centralClockFaultMachine = pulse.machine_id; centralClockFaultReason = 'clock_readiness_lost'; throw new Error('V2 production synchronization is not ready'); }
+              if (pulse.event_firmware_build_id !== policy.firmwareBuildId ||
+                  Number(pulse.event_drift_ppm) !== policy.driftPpm || Number(pulse.event_uncertainty_ms) > policy.maxUncertaintyMs)
+                throw new Error('V2 production synchronization is not ready');
+              if (!await databaseClockAligned(connection)) {
+                centralClockFaultMachine = pulse.machine_id;
+                throw new Error('Central database clock is not aligned');
+              }
+              clearExternalClockIncident(pulse.machine_id);
+              await lockExternalClockSession(connection, pulse.machine_id);
+              const [flags] = await connection.query("SELECT incident_id FROM v2_clock_event_audits WHERE event_id=? AND machine_id=? AND outcome='needs_review' LIMIT 1 FOR UPDATE", [pulse.event_id, pulse.machine_id]);
+              if (flags.length) {
+                const [existingPulse] = await connection.query('SELECT event_id FROM pulses WHERE event_id=? FOR UPDATE', [pulse.event_id]);
+                if (!existingPulse.length) throw new Error('Clock incident requires review before central counting');
+              }
+            } else if (!['test', 'development'].includes(process.env.NODE_ENV) || process.env.PULSE_V2_ARCHIVE_TEST !== 'true' || process.env.PULSE_V2_SIMULATED_TRUST !== 'true') {
+              throw new Error('V2 archival synchronization is not enabled');
+            }
+            await syncVerifiedPulse(connection, pulse, new Date(Number(pulse.event_timestamp_ms)));
+            continue;
+          }
+          pulseTime.setMilliseconds(0);
 
-      // Check if pulse already exists in cloud DB to prevent duplication
-      const [existing] = await connection.query(
-        'SELECT id FROM pulses WHERE machine_id = ? AND timestamp = ? AND cycle_time = ?',
-        [pulse.machine_id, pulseTime, pulse.cycle_time]
-      );
+          // Track the freshest pulse timestamp per machine in this batch (even for pulses that
+          // turn out to be duplicates below) - used after the status log pass to detect a machine
+          // the Edge Gateway has proven is actually Running via real telemetry (it never sends a
+          // pulse for a machine whose local status is Stopped - see handlePulseMessage) but whose
+          // last known status_logs entry on the cloud says otherwise.
+          const prevLatest = latestPulseTimeByMachine.get(pulse.machine_id);
+          if (!prevLatest || pulseTime.getTime() > prevLatest) {
+            latestPulseTimeByMachine.set(pulse.machine_id, pulseTime.getTime());
+          }
 
-      if (existing.length === 0) {
-        // Insert pulse. part_schedule_id rides through as-is - it's the cloud's own schedule
-        // id in the first place (the gateway has no schedule table of its own, it only ever
-        // mirrors whichever entry the cloud already resolved as active via pullMachineConfig).
-        await connection.query(
-          'INSERT INTO pulses (machine_id, timestamp, cycle_time, is_good, part_schedule_id, synced) VALUES (?, ?, ?, ?, ?, TRUE)',
-          [pulse.machine_id, pulseTime, pulse.cycle_time, pulse.is_good, pulse.part_schedule_id || null]
-        );
-
-        // Update machine stats. Deliberately does NOT force status='Running' - these can be
-        // buffered/historical pulses synced well after the fact, and the statusLogs batch
-        // below is the authoritative source for current machine status. Forcing it here could
-        // flip a machine that is genuinely Stopped back to Running on the cloud dashboard.
-        const countField = pulse.is_good ? 'good_count' : 'scrap_count';
-        await connection.query(
-          `UPDATE machines SET
-            production_count = production_count + 1,
-            ${countField} = ${countField} + 1,
-            last_pulse = ?
-           WHERE id = ?`,
-          [pulseTime, pulse.machine_id]
-        );
-      }
-    }
-
-    // 2. Process batch status logs
-    for (const log of statusLogs) {
-      const startTime = new Date(log.start_time);
-      startTime.setMilliseconds(0);
-      const endTime = log.end_time ? new Date(log.end_time) : null;
-      if (endTime) endTime.setMilliseconds(0);
-
-      // Check if log already exists in cloud DB
-      const [existing] = await connection.query(
-        'SELECT id FROM status_logs WHERE machine_id = ? AND status = ? AND start_time = ?',
-        [log.machine_id, log.status, startTime]
-      );
-
-      if (existing.length === 0) {
-        // CRITICAL FIX: every other place in this codebase that opens a new status_logs row
-        // (ensureActiveStatusLog, handleResumeMessage) closes out any OTHER row already open
-        // for that machine first - exactly one open row per machine is an invariant the rest of
-        // the system depends on. This insert path was the one place that never enforced it: a
-        // batch that uploads a still-open segment (endTime === null, normal on every sync cycle
-        // until that segment actually closes) that never later gets re-matched by the exact
-        // same (machine_id, status, start_time) tuple leaves a PERMANENT orphaned open row on
-        // the cloud. These accumulate forever and make the watchdog's stale-pulse LEFT JOIN
-        // process the same machine multiple times per tick (see the comment in
-        // handleResumeMessage for why that misfires) - a real, confirmed cause of erratic
-        // "Not Connected" behavior on an actively-producing machine.
-        if (endTime === null) {
-          await connection.query(
-            'UPDATE status_logs SET end_time = ?, synced = TRUE WHERE machine_id = ? AND end_time IS NULL',
-            [startTime, log.machine_id]
+          // Check if pulse already exists in cloud DB to prevent duplication
+          const [existing] = await connection.query(
+            'SELECT id FROM pulses WHERE machine_id = ? AND timestamp = ? AND cycle_time = ?',
+            [pulse.machine_id, pulseTime, pulse.cycle_time]
           );
-        }
-        // The (machine_id, is_open) unique constraint (see db.js) is the real guard here - the
-        // close-above/insert-below pattern is only an optimization. If another writer (a
-        // concurrent overlapping sync batch, MQTT telemetry racing in) won and already holds the
-        // open slot for this machine, fall back to updating that row in place instead of letting
-        // the whole batch transaction fail.
-        try {
-          await connection.query(
-            'INSERT INTO status_logs (machine_id, status, start_time, end_time, downtime_reason, operator_id, part_name, synced) VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)',
-            [
-              log.machine_id,
-              log.status,
-              startTime,
-              endTime,
-              log.downtime_reason,
-              log.operator_id,
-              log.part_name
-            ]
-          );
-        } catch (err) {
-          if (err.code === 'ER_DUP_ENTRY' && endTime === null) {
+
+          if (existing.length === 0) {
+            // Insert pulse. part_schedule_id rides through as-is - it's the cloud's own schedule
+            // id in the first place (the gateway has no schedule table of its own, it only ever
+            // mirrors whichever entry the cloud already resolved as active via pullMachineConfig).
             await connection.query(
-              'UPDATE status_logs SET status = ?, start_time = ?, downtime_reason = ?, operator_id = ?, part_name = ?, synced = TRUE WHERE machine_id = ? AND end_time IS NULL',
-              [log.status, startTime, log.downtime_reason, log.operator_id, log.part_name, log.machine_id]
+              'INSERT INTO pulses (machine_id, timestamp, cycle_time, is_good, part_schedule_id, synced) VALUES (?, ?, ?, ?, ?, TRUE)',
+              [pulse.machine_id, pulseTime, pulse.cycle_time, pulse.is_good, pulse.part_schedule_id || null]
             );
-          } else {
-            throw err;
+
+            // Update machine stats. Deliberately does NOT force status='Running' - these can be
+            // buffered/historical pulses synced well after the fact, and the statusLogs batch
+            // below is the authoritative source for current machine status. Forcing it here could
+            // flip a machine that is genuinely Stopped back to Running on the cloud dashboard.
+            const countField = pulse.is_good ? 'good_count' : 'scrap_count';
+            await connection.query(
+              `UPDATE machines SET
+                production_count = production_count + 1,
+                ${countField} = ${countField} + 1,
+                last_pulse = ?
+               WHERE id = ?`,
+              [pulseTime, pulse.machine_id]
+            );
           }
         }
-      } else {
-        // If it exists but end_time is now closed, update it
-        if (endTime) {
-          await connection.query(
-            'UPDATE status_logs SET end_time = ?, downtime_reason = ? WHERE id = ?',
-            [endTime, log.downtime_reason, existing[0].id]
+
+        // 2. Process batch status logs
+        for (const log of statusLogs) {
+          const startTime = new Date(log.start_time);
+          startTime.setMilliseconds(0);
+          const endTime = log.end_time ? new Date(log.end_time) : null;
+          if (endTime) endTime.setMilliseconds(0);
+
+          // Check if log already exists in cloud DB
+          const [existing] = await connection.query(
+            'SELECT id FROM status_logs WHERE machine_id = ? AND status = ? AND start_time = ?',
+            [log.machine_id, log.status, startTime]
           );
+
+          if (existing.length === 0) {
+            // CRITICAL FIX: every other place in this codebase that opens a new status_logs row
+            // (ensureActiveStatusLog, handleResumeMessage) closes out any OTHER row already open
+            // for that machine first - exactly one open row per machine is an invariant the rest of
+            // the system depends on. This insert path was the one place that never enforced it: a
+            // batch that uploads a still-open segment (endTime === null, normal on every sync cycle
+            // until that segment actually closes) that never later gets re-matched by the exact
+            // same (machine_id, status, start_time) tuple leaves a PERMANENT orphaned open row on
+            // the cloud. These accumulate forever and make the watchdog's stale-pulse LEFT JOIN
+            // process the same machine multiple times per tick (see the comment in
+            // handleResumeMessage for why that misfires) - a real, confirmed cause of erratic
+            // "Not Connected" behavior on an actively-producing machine.
+            if (endTime === null) {
+              await connection.query(
+                'UPDATE status_logs SET end_time = ?, synced = TRUE WHERE machine_id = ? AND end_time IS NULL',
+                [startTime, log.machine_id]
+              );
+            }
+            // The (machine_id, is_open) unique constraint (see db.js) is the real guard here - the
+            // close-above/insert-below pattern is only an optimization. If another writer (a
+            // concurrent overlapping sync batch, MQTT telemetry racing in) won and already holds the
+            // open slot for this machine, fall back to updating that row in place instead of letting
+            // the whole batch transaction fail.
+            try {
+              await connection.query(
+                'INSERT INTO status_logs (machine_id, status, start_time, end_time, downtime_reason, operator_id, part_name, synced) VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)',
+                [
+                  log.machine_id,
+                  log.status,
+                  startTime,
+                  endTime,
+                  log.downtime_reason,
+                  log.operator_id,
+                  log.part_name
+                ]
+              );
+            } catch (err) {
+              if (err.code === 'ER_DUP_ENTRY' && endTime === null) {
+                await connection.query(
+                  'UPDATE status_logs SET status = ?, start_time = ?, downtime_reason = ?, operator_id = ?, part_name = ?, synced = TRUE WHERE machine_id = ? AND end_time IS NULL',
+                  [log.status, startTime, log.downtime_reason, log.operator_id, log.part_name, log.machine_id]
+                );
+              } else {
+                throw err;
+              }
+            }
+          } else {
+            // If it exists but end_time is now closed, update it
+            if (endTime) {
+              await connection.query(
+                'UPDATE status_logs SET end_time = ?, downtime_reason = ? WHERE id = ?',
+                [endTime, log.downtime_reason, existing[0].id]
+              );
+            }
+          }
         }
-      }
-    }
 
-    // Set each affected machine's current status from whichever status_logs row is
-    // chronologically latest, rather than only reacting to rows that happen to still be open
-    // at upload time. The gateway's 5-second sync loop can easily batch a status transition
-    // that's already closed by the time it uploads (two quick transitions inside one window),
-    // which used to leave machines.status stuck on a stale value indefinitely - deriving it
-    // from the latest row after every batch is self-correcting regardless of that timing race.
-    const machinesWithStatusLogs = new Set(statusLogs.map((l) => l.machine_id));
-    for (const machineId of machinesWithStatusLogs) {
-      const [[latest]] = await connection.query(
-        'SELECT status FROM status_logs WHERE machine_id = ? ORDER BY start_time DESC, id DESC LIMIT 1',
-        [machineId]
-      );
-      if (latest) {
-        await connection.query('UPDATE machines SET status = ? WHERE id = ?', [latest.status, machineId]);
-      }
-    }
+        // Set each affected machine's current status from whichever status_logs row is
+        // chronologically latest, rather than only reacting to rows that happen to still be open
+        // at upload time. The gateway's 5-second sync loop can easily batch a status transition
+        // that's already closed by the time it uploads (two quick transitions inside one window),
+        // which used to leave machines.status stuck on a stale value indefinitely - deriving it
+        // from the latest row after every batch is self-correcting regardless of that timing race.
+        const machinesWithStatusLogs = new Set(statusLogs.map((l) => l.machine_id));
+        for (const machineId of machinesWithStatusLogs) {
+          const [[latest]] = await connection.query(
+            'SELECT status FROM status_logs WHERE machine_id = ? ORDER BY start_time DESC, id DESC LIMIT 1',
+            [machineId]
+          );
+          if (latest) {
+            await connection.query('UPDATE machines SET status = ? WHERE id = ?', [latest.status, machineId]);
+          }
+        }
 
-    // Self-heal a machine the cloud believes is Stopped/Not Connected but that just proved via a
-    // real pulse it's actually Running - this is what recovers a machine from a false auto-stop
-    // the Cloud's own watchdog previously wrote (see watchdogService.js: the Cloud has no
-    // low-latency signal of its own and used to force machines.status to Stopped purely because
-    // sync had lagged, leaving a phantom Stopped status_logs row that nothing ever corrected,
-    // since the Edge Gateway only re-uploads a status row on a *real* transition - which a
-    // machine that never actually stopped will never produce). A pulse timestamped after the
-    // latest known status_logs row is only possible if that row is stale/wrong: the Edge Gateway
-    // refuses to emit pulses at all while its own local status is Stopped, so this pulse is
-    // proof positive the machine was Running at a time the cloud didn't yet know about.
-    for (const [machineId, latestPulseTime] of latestPulseTimeByMachine) {
-      const [[machineRow]] = await connection.query('SELECT status FROM machines WHERE id = ?', [machineId]);
-      if (!machineRow || machineRow.status === 'Running') continue;
+        // Self-heal a machine the cloud believes is Stopped/Not Connected but that just proved via a
+        // real pulse it's actually Running - this is what recovers a machine from a false auto-stop
+        // the Cloud's own watchdog previously wrote (see watchdogService.js: the Cloud has no
+        // low-latency signal of its own and used to force machines.status to Stopped purely because
+        // sync had lagged, leaving a phantom Stopped status_logs row that nothing ever corrected,
+        // since the Edge Gateway only re-uploads a status row on a *real* transition - which a
+        // machine that never actually stopped will never produce). A pulse timestamped after the
+        // latest known status_logs row is only possible if that row is stale/wrong: the Edge Gateway
+        // refuses to emit pulses at all while its own local status is Stopped, so this pulse is
+        // proof positive the machine was Running at a time the cloud didn't yet know about.
+        for (const [machineId, latestPulseTime] of latestPulseTimeByMachine) {
+          const [[machineRow]] = await connection.query('SELECT status FROM machines WHERE id = ?', [machineId]);
+          if (!machineRow || machineRow.status === 'Running') continue;
 
-      const [[latestLog]] = await connection.query(
-        'SELECT status, start_time FROM status_logs WHERE machine_id = ? ORDER BY start_time DESC, id DESC LIMIT 1',
-        [machineId]
-      );
-      if (latestLog && latestLog.status === 'Running') continue;
-      if (latestLog && latestPulseTime <= new Date(latestLog.start_time).getTime()) continue;
+          const [[latestLog]] = await connection.query(
+            'SELECT status, start_time FROM status_logs WHERE machine_id = ? ORDER BY start_time DESC, id DESC LIMIT 1',
+            [machineId]
+          );
+          if (latestLog && latestLog.status === 'Running') continue;
+          if (latestLog && latestPulseTime <= new Date(latestLog.start_time).getTime()) continue;
 
-      const reconciledAt = new Date(latestPulseTime);
-      await connection.query(
-        'UPDATE status_logs SET end_time = ? WHERE machine_id = ? AND end_time IS NULL',
-        [reconciledAt, machineId]
-      );
-      try {
-        await connection.query(
-          "INSERT INTO status_logs (machine_id, status, start_time, end_time) VALUES (?, 'Running', ?, NULL)",
-          [machineId, reconciledAt]
-        );
-      } catch (err) {
-        if (err.code === 'ER_DUP_ENTRY') {
+          const reconciledAt = new Date(latestPulseTime);
           await connection.query(
-            "UPDATE status_logs SET status = 'Running', start_time = ? WHERE machine_id = ? AND end_time IS NULL",
+            'UPDATE status_logs SET end_time = ? WHERE machine_id = ? AND end_time IS NULL',
             [reconciledAt, machineId]
           );
-        } else {
-          throw err;
+          try {
+            await connection.query(
+              "INSERT INTO status_logs (machine_id, status, start_time, end_time) VALUES (?, 'Running', ?, NULL)",
+              [machineId, reconciledAt]
+            );
+          } catch (err) {
+            if (err.code === 'ER_DUP_ENTRY') {
+              await connection.query(
+                "UPDATE status_logs SET status = 'Running', start_time = ? WHERE machine_id = ? AND end_time IS NULL",
+                [reconciledAt, machineId]
+              );
+            } else {
+              throw err;
+            }
+          }
+          await connection.query("UPDATE machines SET status = 'Running' WHERE id = ?", [machineId]);
+          logger.warn(`🔄 Sync: Machine ${machineId} received a pulse newer than its last known status change (cloud had it as "${machineRow.status}") - reconciling to Running.`);
+        }
+
+        // Revalidate every machine before committing the batch. A changed
+        // authorization rolls back every event in the transaction.
+        for (const [id, initial] of policies) {
+          const final = await productionPulsePolicy(connection, id);
+          if (!final || JSON.stringify(final) !== JSON.stringify(initial)) throw Error('Machine acceptance changed during batch');
+        }
+      });
+
+      // Trigger OEE recalculation & WebSocket broadcast for affected machines
+      const affectedMachineIds = new Set([
+        ...pulses.map(p => p.machine_id),
+        ...statusLogs.map(l => l.machine_id)
+      ]);
+
+      for (const machineId of affectedMachineIds) {
+        const oeeMetrics = await calculateOEE(machineId);
+        const [machines] = await db.query(
+          'SELECT production_count, good_count, scrap_count, last_pulse, status FROM machines WHERE id = ?',
+          [machineId]
+        );
+        const machineData = machines[0] || {};
+
+        if (wsBroadcastCallback) {
+          wsBroadcastCallback({
+            type: 'SYNC_UPDATE',
+            machineId,
+            production_count: machineData.production_count,
+            good_count: machineData.good_count,
+            scrap_count: machineData.scrap_count,
+            last_pulse: machineData.last_pulse,
+            status: machineData.status,
+            metrics: oeeMetrics
+          });
         }
       }
-      await connection.query("UPDATE machines SET status = 'Running' WHERE id = ?", [machineId]);
-      logger.warn(`🔄 Sync: Machine ${machineId} received a pulse newer than its last known status change (cloud had it as "${machineRow.status}") - reconciling to Running.`);
-    }
 
-    await connection.commit();
-
-    // Trigger OEE recalculation & WebSocket broadcast for affected machines
-    const affectedMachineIds = new Set([
-      ...pulses.map(p => p.machine_id),
-      ...statusLogs.map(l => l.machine_id)
-    ]);
-
-    for (const machineId of affectedMachineIds) {
-      const oeeMetrics = await calculateOEE(machineId);
-      const [machines] = await connection.query(
-        'SELECT production_count, good_count, scrap_count, last_pulse, status FROM machines WHERE id = ?',
-        [machineId]
-      );
-      const machineData = machines[0] || {};
-
-      if (wsBroadcastCallback) {
-        wsBroadcastCallback({
-          type: 'SYNC_UPDATE',
-          machineId,
-          production_count: machineData.production_count,
-          good_count: machineData.good_count,
-          scrap_count: machineData.scrap_count,
-          last_pulse: machineData.last_pulse,
-          status: machineData.status,
-          metrics: oeeMetrics
-        });
-      }
-    }
-
-    res.json({ success: true, message: `Successfully synced ${pulses.length} pulses and ${statusLogs.length} logs` });
+      res.json({ success: true, message: `Successfully synced ${pulses.length} pulses and ${statusLogs.length} logs` });
     });
   } catch (err) {
-    await connection.rollback();
+    if (centralClockFaultMachine) {
+      try { await recordExternalClockIncident(db, centralClockFaultMachine, centralClockFaultReason); }
+      catch (incidentError) { logger.error('Central clock incident persistence failed:', incidentError.message); }
+    }
     logger.error('Batch Sync Error:', err.message);
     res.status(500).json({ error: 'Failed to synchronize batch payload' });
-  } finally {
-    connection.release();
   }
 });
 

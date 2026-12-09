@@ -329,6 +329,12 @@ async function setup() {
       }
     }
 
+    // New production stations provision real accounts and machines separately.
+    // This option does not alter or delete existing rows.
+    if (process.argv.includes('--schema-only')) {
+      console.log('Schema ready; no demo accounts, machines or status history inserted.');
+      return;
+    }
     // Seed default plant accounts (default password: 1234 - change before go-live)
     console.log('🌱 Seeding default user accounts...');
     const seedUsers = [
@@ -397,6 +403,7 @@ async function setup() {
 
     console.log('🎉 MySQL Database Setup completed successfully!');
   } catch (error) {
+    process.exitCode = 1;
     console.error('❌ Error during setup:', error.message);
   } finally {
     if (connection) await connection.end();

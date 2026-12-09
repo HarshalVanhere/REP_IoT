@@ -3,6 +3,7 @@ import { Play, Ban, AlertTriangle, Clock, LogOut, User, Calendar, Package, Wifi,
 import DowntimeReasonModal from './DowntimeReasonModal';
 import jbmLogo from '../assets/jbmlogo (1).png';
 import roseLogo from '../assets/rose logo (1).png';
+import { isConnected } from '../lib/connectivity';
 
 // How long machine data can go without refreshing (a WS push or a successful reconciliation
 // poll) before the kiosk treats what's on screen as stale rather than live. The reconciliation
@@ -19,7 +20,15 @@ const SHIFT_WINDOWS = {
   'Shift C': { start: 0, end: 7 * 60 },
 };
 
-export default function OperatorTerminal({
+export default function OperatorTerminal(props) {
+  if (!props.selectedId || !props.machines.some(machine => machine.id === props.selectedId)) {
+    return <p role="status">Waiting for the configured station machine.</p>;
+  }
+  return <BoundOperatorTerminal key={props.selectedId} {...props} />;
+}
+
+function BoundOperatorTerminal({
+  selectedId,
   machines,
   onStopMachine,
   onResumeMachine,
@@ -28,7 +37,7 @@ export default function OperatorTerminal({
   socketConnected = true,
   lastDataUpdateAt = Date.now()
 }) {
-  const selectedId = '1313'; // Station-locked for this machine's screen
+
   const [isReasonOpen, setIsReasonOpen] = useState(false);
   const [cycleTimer, setCycleTimer] = useState(0);
   const [operatorId, setOperatorId] = useState('');
@@ -38,14 +47,15 @@ export default function OperatorTerminal({
     if (sessionUser?.role === 'Operator') {
       return sessionUser.displayName || sessionUser.operatorId || '';
     }
-    return window.localStorage.getItem('mes-logged-operator') || '';
+    return window.localStorage.getItem(`mes-logged-operator:${selectedId}`) || '';
   });
 
   const [shiftRemainingStr, setShiftRemainingStr] = useState('');
 
   // Find active selected machine
   const machine = machines.find(m => m.id === selectedId) || {};
-  const { name = '1313 ACE CNC SUPER JOBBER', status = 'Not Connected', target = 500, production_count = 0, last_pulse, ideal_cycle_time = 12, metrics, assigned_operator, active_part_name, active_schedule_id } = machine;
+  const connected = isConnected(machine);
+  const { name = selectedId, status = 'Not Connected', target = 500, production_count = 0, last_pulse, ideal_cycle_time = 12, metrics, assigned_operator, active_part_name, active_schedule_id } = machine;
   const { lastCycleTime = 0, currentShift = 'Shift A' } = metrics || {};
   const achievementRate = target > 0 ? (production_count / target) * 100 : 0;
   // No part scheduled for this machine right now - production must never start (or continue
@@ -122,7 +132,7 @@ export default function OperatorTerminal({
     if (sessionUser?.role === 'Operator') {
       const nextName = sessionUser.displayName || sessionUser.operatorId || '';
       setLoggedInOperator(nextName);
-      window.localStorage.setItem('mes-logged-operator', nextName);
+      window.localStorage.setItem(`mes-logged-operator:${selectedId}`, nextName);
     }
   }, [sessionUser]);
 
@@ -163,12 +173,12 @@ export default function OperatorTerminal({
     const trimmedId = operatorId.trim();
     if (!trimmedId) return;
     setLoggedInOperator(trimmedId);
-    window.localStorage.setItem('mes-logged-operator', trimmedId);
+    window.localStorage.setItem(`mes-logged-operator:${selectedId}`, trimmedId);
   };
 
   const handleLogout = () => {
     setLoggedInOperator('');
-    window.localStorage.removeItem('mes-logged-operator');
+    window.localStorage.removeItem(`mes-logged-operator:${selectedId}`);
   };
 
   const handleStartClick = () => {
@@ -280,7 +290,7 @@ export default function OperatorTerminal({
               <button
                 onClick={() => {
                   setLoggedInOperator(assigned_operator);
-                  window.localStorage.setItem('mes-logged-operator', assigned_operator);
+                  window.localStorage.setItem(`mes-logged-operator:${selectedId}`, assigned_operator);
                 }}
                 className="w-full bg-gradient-to-r from-sky-500 to-sky-600 hover:from-sky-400 hover:to-sky-500 text-white font-extrabold text-lg tracking-wide uppercase py-4 rounded-2xl border-2 border-sky-400/40 shadow-2xl shadow-sky-950/60 transition-all active:scale-95 cursor-pointer"
               >
@@ -346,7 +356,7 @@ export default function OperatorTerminal({
               {/* Operator Badge */}
               <div className="border-2 border-slate-700 bg-gradient-to-br from-slate-800 to-slate-900 rounded-xl px-3 py-2 flex items-center gap-1.5 text-sm font-black uppercase text-slate-100 tracking-wide shadow-lg">
                 <User className="w-5 h-5 text-sky-400 shrink-0" />
-                <span className="whitespace-nowrap">{loggedInOperator || 'OP-101'}</span>
+                <span className="whitespace-nowrap">{loggedInOperator || 'Unassigned'}</span>
               </div>
 
               {/* Status Badge */}
@@ -373,6 +383,11 @@ export default function OperatorTerminal({
           </div>
 
           {/* Core Telemetry Stats Area */}
+          {connected && (!hasSchedule || !assigned_operator || assigned_operator === 'Unassigned') && (
+            <div role="status" className="rounded-xl border border-sky-700 bg-sky-950 px-4 py-2 text-sky-100">
+              <strong>Waiting for production.</strong> Assign the PPC schedule and operator; monitoring and event archival remain active.
+            </div>
+          )}
           <div className="grid grid-cols-12 gap-3 flex-1 my-1.5 min-h-0 overflow-hidden items-stretch relative z-10">
 
             {/* Left Card: Production */}

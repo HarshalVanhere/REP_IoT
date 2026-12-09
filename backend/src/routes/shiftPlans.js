@@ -6,6 +6,8 @@ import { logger } from '../utils/logger.js';
 import { handleStatusMessage } from '../services/mqttService.js';
 import { resetProductionCounters } from '../services/productionRecordService.js';
 import { SHIFT_NAMES, getShiftForTimestamp, getShiftWindow, toDateOnlyString } from '../config/shifts.js';
+import { withMachineLock } from '../utils/machineLock.js';
+import { productionPulseFilter } from '../services/productionPulseFilter.js';
 
 const router = express.Router();
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -20,6 +22,7 @@ function isCurrentDateShift(planDate, shift) {
  * date+shift is the one active right now.
  */
 export async function applyPlanToMachine(plan) {
+  return withMachineLock(plan.machine_id, async () => {
   const [machines] = await db.query('SELECT status, active_part_name FROM machines WHERE id = ?', [plan.machine_id]);
   const status = machines.length > 0 ? machines[0].status : 'Running';
   const newPartName = plan.part_name || 'Unassigned';
@@ -36,6 +39,7 @@ export async function applyPlanToMachine(plan) {
     [plan.target, plan.ideal_cycle_time, newPartName, plan.operator || 'Unassigned', plan.machine_id]
   );
   await handleStatusMessage(plan.machine_id, status);
+  });
 }
 
 /**
@@ -49,7 +53,7 @@ async function computeActual(machineId, planDate, shift) {
   }
 
   const [pulses] = await db.query(
-    'SELECT timestamp, is_good FROM pulses WHERE machine_id = ? AND timestamp >= ?',
+    `SELECT timestamp, is_good FROM pulses WHERE machine_id = ? AND timestamp >= ?${await productionPulseFilter(db)}`,
     [machineId, start]
   );
   const windowPulses = pulses.filter((p) => new Date(p.timestamp) < end);

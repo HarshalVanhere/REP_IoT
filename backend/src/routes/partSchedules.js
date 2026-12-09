@@ -6,6 +6,7 @@ import { logger } from '../utils/logger.js';
 import { activateScheduleEntry } from '../services/partScheduleService.js';
 import { SHIFT_NAMES, getShiftForTimestamp, toDateOnlyString } from '../config/shifts.js';
 import { calculateAutoTarget } from '../services/oeeCalculator.js';
+import { productionPulseFilter } from '../services/productionPulseFilter.js';
 
 const router = express.Router();
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,7 +89,7 @@ router.get('/preview-target', requireAuth, async (req, res) => {
  * forced end-time cutover makes real execution diverge from the planned start/end window.
  */
 async function computeActualForEntry(scheduleId) {
-  const [pulses] = await db.query('SELECT is_good FROM pulses WHERE part_schedule_id = ?', [scheduleId]);
+  const [pulses] = await db.query(`SELECT is_good FROM pulses WHERE part_schedule_id = ?${await productionPulseFilter(db)}`, [scheduleId]);
   const good = pulses.filter((p) => p.is_good === 1 || p.is_good === true).length;
   return { count: pulses.length, good, scrap: pulses.length - good };
 }

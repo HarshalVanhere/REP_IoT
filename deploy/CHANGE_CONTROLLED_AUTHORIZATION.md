@@ -1,0 +1,40 @@
+# Change-controlled V2 production authorization
+
+This describes an implementation for review; it is not an issued acceptance,
+site approval or proof of physical qualification. The current trial is not
+automatically upgraded. Both backends continue to reject absent or invalid
+signatures, incompatible firmware, incomplete migrations and clock evidence.
+
+A version 2 signed payload uses the existing canonical fields, in the existing
+order through `expiresAt`, followed by `issuedAt`, `reviewPolicy`,
+`edgeScopeSha256`, `centralScopeSha256`, in that order. `expiresAt` must be
+JSON null and `reviewPolicy` must be `change-controlled`. `issuedAt` is an
+ISO UTC timestamp, not in the future. Each scope hash is the output of
+`authorizationScopeDigest` from the exact deployed backend source and service
+environment on its respective host. The authorized signer must validate the
+scope, firmware build ID, drift and uncertainty limits, qualification and site
+approval before signing. Sign the exact canonical JSON using the site's existing
+Ed25519 key; do not put that private key on an untrusted host.
+
+The version 2 signature binds both host scopes to one machine-specific record.
+Source and selected configuration changes require an explicitly reviewed and
+signed replacement; replacing the signed file is picked up without restarting
+an already running compatible backend. A first deployment of this code itself
+requires coordinated service deployment and may interrupt monitoring. Stage and
+verify the new record and code together and follow the site's control-safety
+procedure. A mismatched scope fails the existing production gate, potentially
+causing a watchdog STOP; do not alter covered files in place during production.
+
+Firmware identity is checked during protocol negotiation. Software hashes do
+not detect all physical hardware, wiring, power, CNC, operating-system or site
+policy changes. Record those in site change control and revoke/reissue the
+authorization when required. The scope digest does not authenticate a running
+process against hostile modification. Safety protection, clock validation and
+qualified machine control checks remain independent requirements.
+
+The separate watchdog change is disabled by default. It needs an approved
+maximum clock-rate bound and controls-engineer authorization. Events without a
+current clock anchor, events arriving too late, duplicate inserts and events
+from an earlier boot fail closed. A delay inside the two-second freshness window
+cannot be distinguished from immediate delivery. Verify this residual limit and
+the expected STOP behavior in an isolated test before deployment.

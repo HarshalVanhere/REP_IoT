@@ -4,7 +4,7 @@ import { Play, Ban, AlertTriangle, WifiOff, Clock, Target, RotateCcw } from 'luc
 import { isConnected } from '../lib/connectivity';
 
 export default function MachineCard({ machine, history = [], canResetCount = false, onResetCount }) {
-  const { id, name, status, target, production_count, ideal_cycle_time, last_pulse, metrics, active_part_name, assigned_operator } = machine;
+  const { id, name, status, target, production_count, provisional_count = 0, ideal_cycle_time, last_pulse, metrics, active_part_name, assigned_operator } = machine;
   const { availability = 100, performance = 0, quality = 100, oee = 0, downtimeSeconds = 0, shiftElapsedSeconds = 0 } = metrics || {};
   const connected = isConnected(machine);
 
@@ -129,7 +129,21 @@ export default function MachineCard({ machine, history = [], canResetCount = fal
         </div>
       </div>
 
+      {machine.acceptance && machine.acceptance.state !== 'current' && (
+        <div role="alert" className="mb-3 rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm font-bold text-amber-900">
+          {machine.acceptance.state === 'invalid' ? 'Production acceptance is invalid or unreadable.' :
+            `Production acceptance ${machine.acceptance.state === 'expired' ? 'expired' : 'expires'}: ${new Date(machine.acceptance.expiresAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST.`}
+          {' '}Contact the responsible engineer. Counting and control readiness may be affected.
+        </div>
+      )}
+
       {/* 1.5 Active Part & Operator Info */}
+      {connected && (!machine.active_schedule_id || !assigned_operator || assigned_operator === 'Unassigned') && (
+        <div role="status" className="mb-3 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+          <strong>Waiting for production</strong>
+          <div>Assign the PPC schedule and operator. Monitoring and event archival remain active.</div>
+        </div>
+      )}
       <div className="flex justify-between items-center text-xs bg-slate-50 border border-slate-200/50 rounded-xl px-3 py-2.5 mb-4 text-slate-600 font-extrabold uppercase tracking-wider text-left">
         <span className="truncate max-w-[170px]">Part: {active_part_name || 'Unassigned'}</span>
         <span className="shrink-0 font-mono text-slate-400">Op: {assigned_operator || 'None'}</span>
@@ -147,6 +161,12 @@ export default function MachineCard({ machine, history = [], canResetCount = fal
           </button>
         )}
       </div>
+
+      {provisional_count > 0 && (
+        <div className="mb-3 text-[10px] font-black uppercase tracking-wider text-amber-700 bg-amber-50 border border-amber-100 rounded px-2 py-1">
+          {provisional_count} provisional V2 event{provisional_count === 1 ? '' : 's'} — excluded from production & OEE
+        </div>
+      )}
 
       {!connected ? (
         // Not Connected: no ESP32/Raspberry Pi wired up (or signal lost past its heartbeat

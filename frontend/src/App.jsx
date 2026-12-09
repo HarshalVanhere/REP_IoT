@@ -156,13 +156,25 @@ function AppShell() {
 
   // The same dashboard build is deployed both on-site (edge gateway, wired to real machine
   // hardware) and in the cloud (remote monitoring only, no hardware attached) - GET /api/health
-  // is the one endpoint that tells the frontend which backend it's actually talking to. Defaults
-  // to true (today's behavior - nav item shown) until the check resolves, so nothing changes on
-  // the edge gateway; a cloud-hosted dashboard flips it to false and the Operator Panel nav item
-  // (simulated PLC telemetry - meaningless without real hardware behind it) disappears.
-  const [isEdgeGateway, setIsEdgeGateway] = useState(true);
+  // supplies the wired station identity used by both operator views.
+  const [isEdgeGateway, setIsEdgeGateway] = useState(false);
+  const [stationId, setStationId] = useState(null);
   useEffect(() => {
-    apiFetch('/api/health').then((data) => setIsEdgeGateway(!!data?.edgeGateway)).catch(() => {});
+    let active = true;
+    let retry;
+    async function identifyStation() {
+      try {
+        const data = await apiFetch('/api/health');
+        if (active) {
+          setIsEdgeGateway(data?.edgeGateway === true);
+          setStationId(data?.edgeGateway === true ? data.stationMachineId : null);
+        }
+      } catch {
+        if (active) retry = setTimeout(identifyStation, 5000);
+      }
+    }
+    identifyStation();
+    return () => { active = false; clearTimeout(retry); };
   }, []);
 
   const wsRef = useRef(null);
@@ -421,6 +433,14 @@ function AppShell() {
             };
             fetchUpdatedHistory();
             fetchReports();
+          }
+
+          if (data.type === 'V2_UNCERTAIN_PULSE') {
+            const { machineId, provisional_count } = data;
+            setMachines((prev) => prev.map((machine) => machine.id === machineId ? {
+              ...machine,
+              provisional_count: provisional_count ?? machine.provisional_count
+            } : machine));
           }
 
           if (data.type === 'ALERT') {
@@ -837,6 +857,7 @@ function AppShell() {
     return (
       <div className="min-h-screen w-screen bg-slate-950 overflow-hidden m-0 p-0">
         <OperatorTerminal
+          selectedId={stationId}
           machines={machines}
           onStopMachine={handleStopMachine}
           onResumeMachine={handleResumeMachine}
@@ -1666,6 +1687,7 @@ function AppShell() {
               </div>
 
               <OperatorTerminal
+          selectedId={stationId}
                 machines={machines}
                 onStopMachine={handleStopMachine}
                 onResumeMachine={handleResumeMachine}

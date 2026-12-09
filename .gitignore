@@ -11,6 +11,21 @@ dist/
 **/dist/
 coverage/
 
+# Local, access-restricted production database backup for restore verification
+/build-check/pi-production-backup/
+/build-check/runtime-pi-backups/
+/build-check/runtime-pi-restore-*/
+
+# Staging kits, local qualification captures and recovery material are not source.
+/build-check/
+/REP_IoT-before-*.zip
+/recovery/
+__pycache__/
+*.pyc
+*.key
+*.p12
+*.pfx
+
 # Local editor and operating-system files
 .vscode/
 .idea/

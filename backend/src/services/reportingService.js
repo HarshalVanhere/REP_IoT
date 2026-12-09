@@ -2,6 +2,7 @@ import db from '../config/db.js';
 import { logger } from '../utils/logger.js';
 import { SHIFT_NAMES, getShiftWindow, buildPlantDateTime, formatPlantTime } from '../config/shifts.js';
 import { getPlannedBreaks, aggregateStatusLogs, resolveStatusIntervals, computeShiftDowntime, buildClassifiedTimeline, computeOeeFromTotals, getIntervalOverlapSeconds, calculateAutoTarget } from './oeeCalculator.js';
+import { productionPulseFilter } from './productionPulseFilter.js';
 
 const round1 = (n) => Math.round((n || 0) * 10) / 10;
 
@@ -48,7 +49,7 @@ async function fetchPulsesInRange(machineId, windowStart, windowEnd) {
     });
   }
   const [pulses] = await db.query(
-    'SELECT id, timestamp, cycle_time, is_good, part_schedule_id FROM pulses WHERE machine_id = ? AND timestamp >= ? AND timestamp < ? ORDER BY timestamp ASC',
+    `SELECT id, timestamp, cycle_time, is_good, part_schedule_id FROM pulses WHERE machine_id = ? AND timestamp >= ? AND timestamp < ?${await productionPulseFilter(db)} ORDER BY timestamp ASC`,
     [machineId, windowStart, windowEnd]
   );
   return pulses;

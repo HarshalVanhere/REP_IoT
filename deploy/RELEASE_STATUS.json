@@ -1,0 +1,43 @@
+{
+  "recordDate": "2026-12-09",
+  "softwarePackage": "REP-IoT-V2-d1f2444956cb9927.zip",
+  "packageSha256": "ebd0d8c86d73649172a0074c7cff39625b67c91611b35eb529ef0d7033444039",
+  "baseRelease": "aacbc815846b872a",
+  "pilot": "1313",
+  "pi": {
+    "dashboardAndOnboardingUpdate": "deployed; served page hash verified",
+    "backendHealth": "database connected",
+    "backendRestarted": false,
+    "lastRecordedArchiveTotal": 4954,
+    "lastRecordedPendingArchive": 0
+  },
+  "central": {
+    "baseRelease": "deployed",
+    "firstAcceptanceUpdate": "staged; operator-confirmed TLS probe and health passed",
+    "handoverUpdate": "operator execution of apply-central-handover.ps1 pending",
+    "freshRecoverySnapshot": "pending"
+  },
+  "firmware": {
+    "buildId": "03433df2b4bae9c0b00ff2bcaff99564715e9225c28304d14549145320f076ba",
+    "applicationSha256": "e46dc888aaf7270755c8bf3752d30a79e38ec97bca53d24c6f4611e842f7d15e",
+    "verifiedDriftPpm": 0,
+    "status": "monitoring and qualification; not approved for verified production or physical control"
+  },
+  "validation": {
+    "newStationSchemaAndAdminIntegration": "passed on disposable MySQL; no demo data; repeat provisioning preserves existing account",
+    "firstAcceptanceInstaller": "3 tests passed; edge and central first-install and replacement rollback",
+    "dashboardBuild": "passed with local environment loading disabled",
+    "piBackupRestore": "passed on isolated MariaDB; 16 tables checked; original dump unchanged",
+    "priorFleetEvidenceReused": "40-station reconnect/proxy and backlog tests, transaction rollback and PPC/OEE integration retained; not rerun"
+  },
+  "siteApproval": "Explicit owner approval in project conversation; no separate approval document required",
+  "notYetComplete": [
+    "Qualified ESP32 clock bound and interrupted-write/compaction journal evidence",
+    "Witnessed physical interlock and revised-watchdog results; technician readiness is not a test result",
+    "Final central service TLS trust and authenticated live command-path commissioning",
+    "Qualified final firmware and signed change-controlled acceptance installation",
+    "Actual job/operator assignment and witnessed verified production interval",
+    "Final central deployment and restore verification before consolidating/deleting predecessor recovery backups"
+  ],
+  "handoverReadiness": "Software and onboarding materials prepared; full production commissioning remains incomplete"
+}

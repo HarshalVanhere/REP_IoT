@@ -4,6 +4,7 @@ import db from '../config/db.js';
 import { calculateOEE } from './oeeCalculator.js';
 import { logger } from '../utils/logger.js';
 import { withMachineLock } from '../utils/machineLock.js';
+import { recordCountedPulse } from './pulseTransaction.js';
 
 let aedesInstance = null;
 let server = null;
@@ -156,22 +157,10 @@ async function handlePulseMessageLocked(machineId, payload) {
   // 2. Insert pulse log into database, stamped with whichever scheduled part is currently
   // active (if any) so per-part production can be attributed correctly even when execution
   // has diverged from the plan (manual overrides, forced end-time cutovers).
-  await db.query(
-    'INSERT INTO pulses (machine_id, timestamp, cycle_time, is_good, part_schedule_id) VALUES (?, ?, ?, ?, ?)',
-    [machineId, timestamp, cycleTime, isGood, machines[0].active_schedule_id || null]
-  );
-
-  // 3. Update machine metrics in the database.
-  const countField = isGood ? 'good_count' : 'scrap_count';
-
-  await db.query(
-    `UPDATE machines SET
-      production_count = production_count + 1,
-      ${countField} = ${countField} + 1,
-      last_pulse = ?
-     WHERE id = ?`,
-    [timestamp, machineId]
-  );
+  await recordCountedPulse(db, {
+    machineId, timestamp, cycleTime, isGood,
+    scheduleId: machines[0].active_schedule_id || null
+  });
 
   // 4. Recalculate OEE
   const oeeMetrics = await calculateOEE(machineId);

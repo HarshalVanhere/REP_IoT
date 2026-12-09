@@ -6,6 +6,19 @@ import { activateScheduleEntry } from './partScheduleService.js';
 import { withMachineLock } from '../utils/machineLock.js';
 import { logger } from '../utils/logger.js';
 import { getShiftForTimestamp, toDateOnlyString, buildPlantDateTime } from '../config/shifts.js';
+import { cycleTimeoutReferenceMs, livePulseAgeMs } from './livePulseEvidence.js';
+
+function liveWatchdogEnabled(machine) {
+  return process.env.PULSE_V2_LIVE_WATCHDOG_ENABLE === 'true' &&
+    String(machine.id) === process.env.GATEWAY_MACHINE_ID;
+}
+
+function hasRecentLiveEvidence(machine, timeoutSeconds) {
+  if (!liveWatchdogEnabled(machine) || !machine.running_since) return false;
+  const age = livePulseAgeMs(String(machine.id));
+  const runningAge = Date.now() - new Date(machine.running_since).getTime();
+  return age !== null && runningAge >= 0 && age <= runningAge && age <= timeoutSeconds * 1000;
+}
 
 // Per-machine last-seen shift, so an actual shift boundary crossing (vs. just a same-shift
 // plan value edit) can be told apart and trigger a counter reset exactly once.
@@ -225,6 +238,8 @@ function shouldEmitAlert(key) {
  * @param {Function} [broadcast] - Optional WS broadcast callback used to push ALERT notifications
  */
 export function startWatchdogService(broadcast) {
+  const edge = process.env.IS_EDGE_GATEWAY === 'true';
+  const wiredId = process.env.GATEWAY_MACHINE_ID || null;
   const checkInterval = 10000; // Check every 10 seconds
   logger.info('⏰ Watchdog Service: Starting background stale-pulse monitor...');
 
@@ -297,7 +312,7 @@ export function startWatchdogService(broadcast) {
       // fact) so it can never be left showing a stale Running/Stopped state from before an Admin
       // disabled it, or the DB default before this feature existed.
       const [unconnectedMachines] = await db.query(
-        "SELECT id, status FROM machines WHERE iot_enabled = FALSE AND status != 'Not Connected'"
+        "SELECT id, status FROM machines WHERE iot_enabled = FALSE AND status != 'Not Connected'" + (edge ? " AND id = ?" : ""), edge ? [wiredId] : []
       );
       for (const machine of unconnectedMachines) {
         await withMachineLock(machine.id, async () => {
@@ -315,8 +330,8 @@ export function startWatchdogService(broadcast) {
         SELECT m.*, sl.start_time AS running_since
         FROM machines m
         LEFT JOIN status_logs sl ON sl.machine_id = m.id AND sl.end_time IS NULL AND sl.status = 'Running'
-        WHERE m.status = 'Running'
-      `);
+        WHERE m.status = 'Running' ${edge ? 'AND m.id = ?' : ''}
+      `, edge ? [wiredId] : []);
       const now = new Date();
 
       for (const machine of machines) {
@@ -441,9 +456,7 @@ export function startWatchdogService(broadcast) {
             // BEFORE the current Start/Resume, so anchoring on running_since when it's more recent
             // gives every fresh Start/Resume a full idealTime+120s grace window instead of being
             // judged stale on its very first tick.
-            const lastPulseTime = machine.last_pulse ? new Date(machine.last_pulse).getTime() : 0;
-            const runningSinceTime = machine.running_since ? new Date(machine.running_since).getTime() : 0;
-            const lastValidPulseTime = Math.max(lastPulseTime, runningSinceTime);
+            const lastValidPulseTime = cycleTimeoutReferenceMs(machine, liveWatchdogEnabled(machine));
 
             if (lastValidPulseTime === 0) {
               // Neither timestamp available - refuse to compute a timeout off Unix epoch 0, which
@@ -453,7 +466,7 @@ export function startWatchdogService(broadcast) {
               const secondsSinceLastPulse = (now.getTime() - lastValidPulseTime) / 1000;
               logger.info(`⏰ Watchdog: Machine ${machine.id} cycle-timeout check - status=${machine.status}, idealTime=${idealTime}s, last_pulse=${machine.last_pulse || 'null'}, running_since=${machine.running_since || 'null'}, lastValidPulseTime=${new Date(lastValidPulseTime).toISOString()}, secondsSinceLastPulse=${secondsSinceLastPulse.toFixed(1)}s, timeout=${timeoutSeconds}s.`);
 
-              if (secondsSinceLastPulse > timeoutSeconds) {
+              if (secondsSinceLastPulse > timeoutSeconds && !hasRecentLiveEvidence(machine, timeoutSeconds)) {
                 let stoppedNow = false;
 
                 // Same lock as the connectivity path above. Re-reads current DB status inside the
@@ -462,13 +475,22 @@ export function startWatchdogService(broadcast) {
                 // above, may have already changed it. Only proceed if it is STILL exactly
                 // 'Running'; otherwise abort without sending another stop command or touching status.
                 await withMachineLock(machine.id, async () => {
-                  const [freshRows] = await db.query('SELECT status FROM machines WHERE id = ?', [machine.id]);
+                  const [freshRows] = await db.query(`SELECT m.id, m.status, m.last_pulse, sl.start_time AS running_since
+                    FROM machines m LEFT JOIN status_logs sl ON sl.machine_id=m.id AND sl.end_time IS NULL AND sl.status='Running'
+                    WHERE m.id = ?`, [machine.id]);
                   const freshStatus = freshRows.length > 0 ? freshRows[0].status : null;
 
                   if (freshStatus !== 'Running') {
                     logger.info(`⏰ Watchdog: Machine ${machine.id} cycle-timeout fired but current DB status is "${freshStatus}" (not Running) - aborting auto-stop.`);
                     return;
                   }
+
+                  // A pulse may commit after the batch read but before acquiring the
+                  // machine lock. Recheck both evidence streams under the same lock.
+                  const fresh = freshRows[0];
+                  const freshLast = cycleTimeoutReferenceMs(fresh, liveWatchdogEnabled(fresh));
+                  if ((freshLast && Date.now() - freshLast <= timeoutSeconds * 1000) ||
+                      hasRecentLiveEvidence(fresh, timeoutSeconds)) return;
 
                   logger.info(`⏰ Watchdog: Machine ${machine.id} ("${machine.name}") exceeded cycle timeout (idealTime ${idealTime}s + 120s = ${timeoutSeconds}s, elapsed ${secondsSinceLastPulse.toFixed(1)}s). Auto-stopping (status -> Stopped; connectivity unaffected).`);
 

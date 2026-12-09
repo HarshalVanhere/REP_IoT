@@ -16,9 +16,12 @@ import db from './config/db.js';
 import { verifyToken } from './middleware/auth.js';
 import { startMQTTBroker } from './services/mqttService.js';
 import { startSyncService } from './services/syncService.js';
-import { startSerialListener } from './services/serialService.js';
+import { startSerialListener, setV2BroadcastCallback } from './services/serialService.js';
 import { startWatchdogService, stopWatchdogService } from './services/watchdogService.js';
 import { logger } from './utils/logger.js';
+import { startSimulatedReconciliation, startProductionReconciliation } from './services/pulseReconciliation.js';
+import { calculateOEE } from './services/oeeCalculator.js';
+import { startCentralClockIncidentAudit, startClockIncidentSpoolRecovery } from './services/clockIncidentLedger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -69,6 +72,7 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
     database: db.isMock ? 'mock' : 'connected',
+    stationMachineId: process.env.IS_EDGE_GATEWAY === 'true' ? process.env.GATEWAY_MACHINE_ID : null,
     edgeGateway: process.env.IS_EDGE_GATEWAY === 'true',
     timestamp: new Date().toISOString()
   });
@@ -158,12 +162,23 @@ startMQTTBroker(broadcast);
 
 // Register WebSocket broadcast callback on the API router for synchronized updates
 apiRouter.setBroadcastCallback(broadcast);
+setV2BroadcastCallback(broadcast);
 
 // Start the background sync client (if configured as Edge Gateway)
 startSyncService();
 
 // Start the USB serial listener (if configured as Edge Gateway)
 startSerialListener();
+
+// Explicit non-production simulation only; never promotes events in production.
+const broadcastReconciledPulse = async machineId => {
+  const [rows] = await db.query('SELECT production_count, good_count, scrap_count, last_pulse, status FROM machines WHERE id = ?', [machineId]);
+  if (rows[0]) broadcast({ type: 'SYNC_UPDATE', machineId, ...rows[0], metrics: await calculateOEE(machineId) });
+};
+const simulatedReconciliationTimer = startSimulatedReconciliation(db, logger, 5000, broadcastReconciledPulse);
+const productionReconciliationTimer = startProductionReconciliation(db, logger, 5000, broadcastReconciledPulse);
+const centralClockIncidentTimer = startCentralClockIncidentAudit(db, logger);
+const clockIncidentSpoolTimer = startClockIncidentSpoolRecovery(db, logger);
 
 // Start the stale-pulse watchdog service
 startWatchdogService(broadcast);
@@ -199,6 +214,10 @@ async function shutdown(signal) {
   logger.info(`${signal} received. Shutting down gracefully...`);
 
   clearInterval(heartbeatInterval);
+  if (simulatedReconciliationTimer) clearInterval(simulatedReconciliationTimer);
+  if (productionReconciliationTimer) clearInterval(productionReconciliationTimer);
+  if (centralClockIncidentTimer) clearInterval(centralClockIncidentTimer);
+  if (clockIncidentSpoolTimer) clearInterval(clockIncidentSpoolTimer);
   if (memoryDebugInterval) clearInterval(memoryDebugInterval);
   stopWatchdogService();
 
