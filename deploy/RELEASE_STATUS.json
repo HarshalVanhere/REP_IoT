@@ -9,13 +9,23 @@
     "backendHealth": "database connected",
     "backendRestarted": false,
     "lastRecordedArchiveTotal": 4954,
-    "lastRecordedPendingArchive": 0
+    "lastRecordedPendingArchive": 0,
+    "currentRemoteAccess": "SSH unavailable at follow-up; last successful health result remains historical; backend failure not established"
   },
   "central": {
     "baseRelease": "deployed",
     "firstAcceptanceUpdate": "staged; operator-confirmed TLS probe and health passed",
-    "handoverUpdate": "operator execution of apply-central-handover.ps1 pending",
-    "freshRecoverySnapshot": "pending"
+    "handoverUpdate": "deployed; operator screenshot confirms PASS, dashboard verified and database connected; no restart/control-setting change",
+    "freshRecoverySnapshot": {
+      "directory": "C:\\Users\\Admin\\REP_IoT_V2_Data\\stage-d1f2444956cb9927\\handover-recovery-6b0a750f-4a95-4a9d-90a6-fd933d56688d",
+      "database": "cnc_migrated",
+      "sha256Source": "Read exact digest from database.json after transfer; do not infer from wrapped screenshot",
+      "bytes": 2764616,
+      "tables": 15,
+      "restoreTested": false,
+      "offDeviceCopyVerified": false,
+      "source": "Operator-supplied central deployment output"
+    }
   },
   "firmware": {
     "buildId": "03433df2b4bae9c0b00ff2bcaff99564715e9225c28304d14549145320f076ba",
@@ -37,7 +47,7 @@
     "Final central service TLS trust and authenticated live command-path commissioning",
     "Qualified final firmware and signed change-controlled acceptance installation",
     "Actual job/operator assignment and witnessed verified production interval",
-    "Final central deployment and restore verification before consolidating/deleting predecessor recovery backups"
+    "Central snapshot transfer and restore verification, Pi configuration-backup retrieval and final access/health verification before predecessor recovery backups are removed"
   ],
   "handoverReadiness": "Software and onboarding materials prepared; full production commissioning remains incomplete"
 }
