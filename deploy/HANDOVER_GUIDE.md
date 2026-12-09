@@ -155,7 +155,9 @@ After those results are available, build/identify the final qualified firmware, 
 
 Keep a verified recovery set outside Git: database dumps, application package, firmware binaries/manifests, protected host environments, TLS credentials, station profiles, signed acceptance/public keys and service definitions. Keep the signing private key under the owner's separate custody. Test restores in isolated matching database engines. Do not restore an old database or full flash over new production events. Application rollback must retain new data, command receipts and incident history.
 
-The working recovery set is `G:\REP_IoT\recovery\handover-20261209` (restricted ACL). The Pi snapshot has an actual isolated MariaDB restore result. Final central snapshot/restore, final deployment receipt and remaining physical qualification must be added before labelling the set final and deleting its predecessor backups.
+The working recovery set is `G:\REP_IoT\recovery\handover-20261209` (restricted ACL). Both database snapshots have passed isolated restores: 16 Pi tables on MariaDB and 15 central tables on MySQL 8.0.35. Central application and TLS/profile archives are readable. Pi service/TLS configuration retrieval, restored live access and the remaining physical qualification must still be completed before labelling the handover final and deleting predecessor recovery backups.
+
+At the next Pi visit, restore LAN/SSH access first. The prepared `deploy/export-pi-recovery.sh` collects the actual service configuration, environment, Chrony configuration and TLS keys without changing services or machine state. Copy the script to the Pi, then run `sudo bash export-pi-recovery.sh`. Transfer the resulting `.tgz` and `.sha256` to the protected recovery directory; never commit or send their contents in chat. This closes the missing configuration-backup item, not the physical qualification items in section 7.
 
 ## Pilot configuration locations
 
