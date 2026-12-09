@@ -40,7 +40,8 @@ function command(args,output){return new Promise((resolve,reject)=>{
   const configuration=[];
   for(const name of ['PULSE_V2_ACCEPTANCE_DIR','PULSE_V2_ACCEPTANCE_PUBLIC_KEY','PULSE_CLOCK_INCIDENT_SPOOL_DIR','FLEET_PROFILE_DIR']){
    const source=env[name];if(!source)continue;
-   if(!path.isAbsolute(source)||!fs.existsSync(source))throw Error('Configured recovery path missing: '+name);
+   if(!path.isAbsolute(source))throw Error('Configured recovery path is not absolute: '+name);
+   if(!fs.existsSync(source)){configuration.push({name,source,existed:false});continue;}
    const destination=path.join(out,'protected-config',name);fs.mkdirSync(path.dirname(destination),{recursive:true});
    fs.cpSync(source,destination,{recursive:true,errorOnExist:true,force:false});configuration.push({name,source,backup:destination});
   }
