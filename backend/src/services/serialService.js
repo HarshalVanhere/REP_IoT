@@ -9,6 +9,7 @@ import { productionPulsePolicy } from './productionPulsePolicy.js';
 import { noteProductionClockReady, invalidateProductionClockCoverage } from './pulseReconciliation.js';
 import { recordExternalClockIncident, clearExternalClockIncident } from './clockIncidentLedger.js';
 import { clearLivePulseEvidence, noteLiveClockAnchor, noteCommittedLivePulse } from './livePulseEvidence.js';
+import { createSerialRecovery } from './serialRecovery.js';
 
 let portInstance = null;
 let reconnectTimer = null;
@@ -89,6 +90,15 @@ function connectSerial(portPath, baudRate) {
   let v2Negotiated = false;
   let acceptedProductionPolicy = null;
   let stopClockSync = () => {};
+  const recovery = createSerialRecovery({
+    isCurrent: () => portInstance === openedPort && openedPort.isOpen,
+    sendStop: () => sendSerialCommand(gatewayMachineId, 'stop'),
+    confirmed: () => {
+      safetyStopConfirmed = true;
+      logger.info(`Serial safety recovery: stop acknowledged for ${gatewayMachineId}; operator resume required.`);
+    },
+    failed: err => logger.error(`Serial safety recovery: stop was not confirmed for ${gatewayMachineId}; physical state is unknown:`, err.message)
+  });
 
   portInstance.open(async (err) => {
     if (err) {
@@ -147,14 +157,7 @@ function connectSerial(portPath, baudRate) {
     // A saved database status is not evidence of the physical interlock state. A serial
     // reconnect is a safety recovery: request the existing stop state and require an
     // authenticated operator to use the normal resume control before production resumes.
-    try {
-      await sendSerialCommand(gatewayMachineId, 'stop');
-      if (portInstance !== openedPort || !openedPort.isOpen) return;
-      safetyStopConfirmed = true;
-      logger.info(`Serial safety recovery: stop acknowledged for ${gatewayMachineId}; operator resume required.`);
-    } catch (err) {
-      logger.error(`Serial safety recovery: stop was not confirmed for ${gatewayMachineId}; physical state is unknown:`, err.message);
-    }
+    await recovery.request();
   });
 
   // Receive telemetry messages
@@ -172,6 +175,9 @@ function connectSerial(portPath, baudRate) {
 
       if (payload.type === 'protocol_hello') {
         if (portInstance !== openedPort) return;
+        // An early STOP can time out while USB is recovering. A fresh hello
+        // permits a rate-limited retry, never automatic Resume.
+        void recovery.request();
         remoteResumeBuild = null;
         const wasNegotiated = v2Negotiated;
         v2Negotiated = false;

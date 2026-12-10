@@ -14,15 +14,30 @@
     "restartContext": "Owner confirmed control isolated and safe capture interruption; restart on 2026-12-10 reopened serial but STOP acknowledgment timed out and malformed serial input was observed",
     "configurationBackup": "Retrieved and hash/readability verified: pi-configuration.iR9eZL36.tgz, SHA256 49d752f5ee86406465916752e286c8131a0f79f54b053a7a4f866f8db10c8f1c",
     "serialRecovery": {
-      "observedAt": "2026-12-10T04:28:13.097Z",
-      "heartbeatAgeSeconds": 2,
+      "observedAt": "2026-12-10T04:41:31.149Z",
+      "heartbeatAgeSeconds": 5,
       "storagePending": 26,
       "storageErrors": 0,
       "readyOverflow": 0,
       "watchdogErrors": 0,
-      "stopAcknowledgmentAfterRecovery": "not established by available logs",
+      "stopAcknowledgmentAfterRecovery": "Gateway STOP acknowledged at 2026-12-10T04:40:05.109Z; manual Resume required",
       "activeSchedule": null,
       "operator": "Unassigned"
+    },
+    "serialRecoveryCorrection": {
+      "release": "01e99033e8f69d34",
+      "package": "build-check\\REP-IoT-V2-01e99033e8f69d34.zip",
+      "sha256": "472c8986b3695755936d3f4026d97844703498b6760fc57d642822f474c74f63",
+      "files": 102,
+      "base": "d1f2444956cb9927",
+      "changes": [
+        "serialService.js",
+        "serialRecovery.js"
+      ],
+      "piDeployed": true,
+      "centralDeployed": false,
+      "gatewayStopAcknowledgedAt": "2026-12-10T04:40:05.109Z",
+      "physicalControlEnabled": false
     }
   },
   "central": {
@@ -54,7 +69,8 @@
     "dashboardBuild": "passed with local environment loading disabled",
     "piBackupRestore": "passed on isolated MariaDB; 16 tables checked; original dump unchanged",
     "priorFleetEvidenceReused": "40-station reconnect/proxy and backlog tests, transaction rollback and PPC/OEE integration retained; not rerun",
-    "centralBackupRestore": "Passed: unchanged SQL restored to isolated MySQL 8.0.35; all 15 tables checked; application/configuration archives readable"
+    "centralBackupRestore": "Passed: unchanged SQL restored to isolated MySQL 8.0.35; all 15 tables checked; application/configuration archives readable",
+    "serialRecoveryCorrection": "6 focused tests passed; genuine gateway STOP ACK observed after deployment; firmware unchanged"
   },
   "siteApproval": "Explicit owner approval in project conversation; no separate approval document required",
   "notYetComplete": [
@@ -63,7 +79,7 @@
     "Final central service TLS trust and authenticated live command-path commissioning",
     "Qualified final firmware and signed change-controlled acceptance installation",
     "Actual job/operator assignment and witnessed verified production interval",
-    "USB telemetry recovered; genuine STOP acknowledgment and final live commissioning remain pending"
+    "Final physical commissioning and common release promotion; serial recovery correction deployed on Pi, central remains on d1f2444956cb9927"
   ],
   "handoverReadiness": "Software and onboarding materials prepared; full production commissioning remains incomplete"
 }

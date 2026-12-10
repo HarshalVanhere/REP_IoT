@@ -17,12 +17,12 @@ This is the working completion record for release `d1f2444956cb9927`, not a cert
 - [x] Handover guide covers setup, flashing, signals, configuration, enrollment, startup, PPC and recovery.
 - [x] Source pushed to Git; credentials, snapshots and generated staging files excluded.
 - [x] Obsolete trial/incident scripts and seven disposable build/rehearsal directories removed; build metadata retained.
-- [x] Pi configuration-export script prepared and shell-syntax checked. It has not yet run on the Pi.
+- [x] Pi service/TLS configuration exported, copied off-device and hash/readability verified on 10 December 2026.
 
 ## Next Pi visit — one coordinated session
 
-1. Restore workstation-to-Pi LAN/SSH access. Check the current IP and SSH service locally; a connection failure alone does not prove the backend stopped.
-2. Run `sudo bash export-pi-recovery.sh` from the supplied kit. Copy its `.tgz` and `.sha256` into the restricted recovery set. The script reads configuration and does not change services or machine state. This is the outstanding Pi service/TLS backup.
+1. LAN/SSH access restored on 10 December. Serial STOP recovery correction deployed on Pi; gateway acknowledged STOP at 04:40:05 UTC. Release 01e99033e8f69d34 includes this correction; central still runs d1f2444956cb9927.
+2. Pi configuration backup is now in the protected recovery set as pi-configuration.iR9eZL36.tgz. Retain it with the database restore proofs and serial correction rollback copy.
 3. Confirm current backend, database, serial heartbeat, installed firmware identity and synchronization. Reuse previous readback evidence if the device/image has not changed; do not flash solely to repeat a test.
 4. Complete the actual ESP32 clock-bound and interrupted append/compaction qualification. The currently installed build declares zero qualified drift; neither zero nor a previous trial allowance is a usable measured production bound.
 5. With the CNC safely isolated and the technician present, verify the actual Run Enable contact on STOP and power/communication loss, inhibit after recovery, revised watchdog behavior and deliberate manual Resume. Record actual outcomes. Do not bypass native CNC safety.
