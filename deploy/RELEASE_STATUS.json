@@ -1,5 +1,5 @@
 {
-  "recordDate": "2026-12-09",
+  "recordDate": "2026-12-10",
   "softwarePackage": "REP-IoT-V2-d1f2444956cb9927.zip",
   "packageSha256": "ebd0d8c86d73649172a0074c7cff39625b67c91611b35eb529ef0d7033444039",
   "baseRelease": "aacbc815846b872a",
@@ -7,10 +7,12 @@
   "pi": {
     "dashboardAndOnboardingUpdate": "deployed; served page hash verified",
     "backendHealth": "database connected",
-    "backendRestarted": false,
-    "lastRecordedArchiveTotal": 4954,
+    "backendRestarted": true,
+    "lastRecordedArchiveTotal": 6198,
     "lastRecordedPendingArchive": 0,
-    "currentRemoteAccess": "SSH unavailable at follow-up; last successful health result remains historical; backend failure not established"
+    "currentRemoteAccess": "SSH restored; database connected; dashboard digest matches; USB transport fault prevents fresh ESP32 heartbeat",
+    "restartContext": "Owner confirmed control isolated and safe capture interruption; restart on 2026-12-10 reopened serial but STOP acknowledgment timed out and malformed serial input was observed",
+    "configurationBackup": "Retrieved and hash/readability verified: pi-configuration.iR9eZL36.tgz, SHA256 49d752f5ee86406465916752e286c8131a0f79f54b053a7a4f866f8db10c8f1c"
   },
   "central": {
     "baseRelease": "deployed",
@@ -50,7 +52,7 @@
     "Final central service TLS trust and authenticated live command-path commissioning",
     "Qualified final firmware and signed change-controlled acceptance installation",
     "Actual job/operator assignment and witnessed verified production interval",
-    "Pi configuration-backup retrieval and restored remote access/health verification before the final recovery set replaces predecessor backups"
+    "Recover USB transport after kernel URB -32 error; verify fresh heartbeat and genuine STOP acknowledgment; final live commissioning still pending"
   ],
   "handoverReadiness": "Software and onboarding materials prepared; full production commissioning remains incomplete"
 }
