@@ -16,7 +16,7 @@ export async function acceptanceStatus(machineId, now = Date.now()) {
     if (!p || p.machineId !== machineId || !verifyAcceptanceSignature({ payload: p, signature }, key)) throw new Error('Invalid acceptance');
     if (p.version === 2) {
       if (p.expiresAt !== null || p.reviewPolicy !== 'change-controlled' || !['true', 'false'].includes(process.env.IS_EDGE_GATEWAY) ||
-          p.clockValidated !== true || p.journalValidated !== true || p.interlockValidated !== true ||
+          p.clockValidated !== true || p.journalValidated !== true || typeof p.interlockValidated !== 'boolean' ||
           typeof p.issuedAt !== 'string' || !Number.isFinite(Date.parse(p.issuedAt)) || Date.parse(p.issuedAt) > now) throw new Error('Invalid scope');
       const expected = process.env.IS_EDGE_GATEWAY === 'true' ? p.edgeScopeSha256 : p.centralScopeSha256;
       if (!/^[a-f0-9]{64}$/.test(expected || '') || await authorizationScopeDigest(undefined, process.env, machineId) !== expected) throw new Error('Changed scope');

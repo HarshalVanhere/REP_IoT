@@ -73,10 +73,10 @@ for (const role of ['true', 'false']) {
       p.driftPpm = 0; await writeCandidate();
       await assert.rejects(installAcceptance({ ...args, apply: true }), /Invalid or unapproved/);
       await assert.rejects(readdir(targetDir), { code: 'ENOENT' });
-      p.driftPpm = 1000; p.interlockValidated = false; await writeCandidate();
+      p.driftPpm = 1000; p.interlockValidated = 'false'; await writeCandidate();
       await assert.rejects(installAcceptance({ ...args, apply: true }), /Invalid or unapproved/);
       await assert.rejects(readdir(targetDir), { code: 'ENOENT' });
-      p.interlockValidated = true; await writeCandidate();
+      p.interlockValidated = false; await writeCandidate();
 
       const result = await installAcceptance({ ...args, apply: true });
       const destination = join(targetDir, `${p.machineId}.json`);

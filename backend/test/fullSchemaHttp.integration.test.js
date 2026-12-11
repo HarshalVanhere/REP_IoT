@@ -189,7 +189,7 @@ test('full application schema: serial event to central HTTP dashboard and histor
       acceptanceDir = await mkdtemp(join(tmpdir(), 'rep-v2-acceptance-'));
       const { publicKey, privateKey } = generateKeyPairSync('ed25519');
       const accepted = { version: 1, machineId: '1313', firmwareBuildId: 'a'.repeat(64), driftPpm: 431,
-        maxUncertaintyMs: 5000, clockValidated: true, journalValidated: true, interlockValidated: true,
+        maxUncertaintyMs: 5000, clockValidated: true, journalValidated: true, interlockValidated: false,
         acceptanceId: 'isolated-software-test', expiresAt: '2099-01-01T00:00:00Z' };
       await writeFile(join(acceptanceDir, 'public.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
       await writeFile(join(acceptanceDir, '1313.json'), JSON.stringify({ payload: accepted,
@@ -244,7 +244,7 @@ test('full application schema: serial event to central HTTP dashboard and histor
       });
       const sendWire = message => wire.stdin.write(`${JSON.stringify(message)}\n`);
       const hello = await nextFrame(); const negotiation = await negotiateProductionPulse(db, '1313', hello);
-      assert.equal(negotiation.capabilities.productionReady, true);
+      assert.equal(negotiation.capabilities.productionReady, process.env.GATEWAY_CONTROL_ENABLE === 'true');
       sendWire({ command: 'protocol_capabilities', ...negotiation.capabilities });
       sendWire({ test: 'load', ...prodEvent }); assert.equal((await nextFrame()).test, 'loaded');
       sendWire({ test: 'emit' }); const firstFrame = await nextFrame(); assert.equal((await nextFrame()).test, 'emit_done');
@@ -315,6 +315,8 @@ test('full application schema: serial event to central HTTP dashboard and histor
       let piOutput = ''; piChild.stdout.on('data', b => { piOutput += b; }); piChild.stderr.on('data', b => { piOutput += b; });
       const piPort = await new Promise((resolve, reject) => { piChild.once('message', msg => resolve(msg.port)); piChild.once('error', reject);
         piChild.once('exit', code => reject(Error(`Gateway HTTP fixture exited ${code}: ${piOutput}`))); });
+      const deniedResume = await fetch(`http://127.0.0.1:${piPort}/api/machines/1313/resume`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'Setup', operatorId: 'op' }) });
+      assert.equal(deniedResume.status, 403);
       const correctionUrl = `http://127.0.0.1:${piPort}/api/machines/1313/production-corrections`;
       const correctionId = randomBytes(16).toString('hex');
       const correctionBody = { correctionId, eventId: prodId, action: 'exclude', reason: 'Confirmed duplicate cycle signal', confirm: true };
@@ -518,6 +520,10 @@ test('full application schema: serial event to central HTTP dashboard and histor
       });
       for (const proc of [child, piChild]) { const done = new Promise(r => proc.once('exit',r)); proc.send('shutdown'); await done; }
       const fixture = fileURLToPath(new URL('./fullSchemaHttp.fixture.js', import.meta.url));
+      // Only the isolated control phase receives synthetic interlock approval.
+      accepted.interlockValidated = true;
+      await writeFile(join(acceptanceDir, '1313.json'), JSON.stringify({ payload: accepted,
+        signature: sign(null, Buffer.from(JSON.stringify(accepted)), privateKey).toString('base64') }));
       const sharedKey = randomBytes(32).toString('hex');
       piChild = fork(fixture, [], { execArgv:['--experimental-loader',new URL('./controlLoader.fixture.js', import.meta.url).href],
         env:{ ...prodEnv, DB_NAME:piName, IS_EDGE_GATEWAY:'true', GATEWAY_MACHINE_ID:'1313', SERIAL_PORT:'fixture-wire',

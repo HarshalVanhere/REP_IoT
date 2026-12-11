@@ -20,7 +20,7 @@ export async function productionPulsePolicy(db, machineId) {
     if (!p || ![1, 2].includes(p.version) || p.machineId !== machineId || !/^[a-f0-9]{64}$/.test(p.firmwareBuildId || '') ||
         !Number.isSafeInteger(p.driftPpm) || p.driftPpm <= 0 || p.driftPpm > 1000000 ||
         !Number.isSafeInteger(p.maxUncertaintyMs) || p.maxUncertaintyMs < 100 || p.maxUncertaintyMs > 60000 ||
-        p.clockValidated !== true || p.journalValidated !== true || p.interlockValidated !== true ||
+        p.clockValidated !== true || p.journalValidated !== true || typeof p.interlockValidated !== 'boolean' ||
         typeof p.acceptanceId !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(p.acceptanceId) ||
         !verifyAcceptanceSignature(record, key)) return null;
     if (p.version === 1 && (typeof p.expiresAt !== 'string' || !Number.isFinite(Date.parse(p.expiresAt)) || Date.parse(p.expiresAt) <= Date.now())) return null;
@@ -55,4 +55,11 @@ export async function productionPulsePolicy(db, machineId) {
     if (!baseline.length) return null;
     return p;
   } catch { return null; }
+}
+
+// Data acceptance is not permission to energize the CNC interface.
+export async function physicalControlPolicy(db, machineId) {
+  if (process.env.GATEWAY_CONTROL_ENABLE !== 'true') return null;
+  const policy = await productionPulsePolicy(db, machineId);
+  return policy?.interlockValidated === true ? policy : null;
 }

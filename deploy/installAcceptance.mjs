@@ -15,7 +15,7 @@ export async function installAcceptance({ machineId, candidatePath, publicKeyPat
   const record = JSON.parse(raw.toString('utf8')), p = record?.payload;
   if (!verifyAcceptanceSignature(record, key) || p.version !== 2 || p.machineId !== machineId ||
       p.expiresAt !== null || p.reviewPolicy !== 'change-controlled' ||
-      p.clockValidated !== true || p.journalValidated !== true || p.interlockValidated !== true ||
+      p.clockValidated !== true || p.journalValidated !== true || typeof p.interlockValidated !== 'boolean' ||
       !/^[a-f0-9]{64}$/.test(p.firmwareBuildId || '') || !Number.isSafeInteger(p.driftPpm) ||
       p.driftPpm <= 0 || p.driftPpm > 1000000 || !Number.isSafeInteger(p.maxUncertaintyMs) ||
       p.maxUncertaintyMs < 100 || p.maxUncertaintyMs > 60000 ||

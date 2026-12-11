@@ -11,10 +11,21 @@ function db({ mock = false, engine = 'InnoDB', keys = [{ COLUMN_NAME: 'event_id'
   } };
 }
 test('production handshake requires matching accepted firmware and drift', async () => {
-  const policy = { firmwareBuildId: 'a'.repeat(64), driftPpm: 431 };
+  const policy = { firmwareBuildId: 'a'.repeat(64), driftPpm: 431, interlockValidated: true };
   const hello = { version: 2, firmwareBuildId: policy.firmwareBuildId, clockDriftPpm: policy.driftPpm };
   const reader = async () => policy;
-  assert.equal((await negotiateProductionPulse({}, '1313', hello, reader)).capabilities.productionReady, true);
+  const old = process.env.GATEWAY_CONTROL_ENABLE;
+  try {
+    process.env.GATEWAY_CONTROL_ENABLE = 'true';
+    assert.equal((await negotiateProductionPulse({}, '1313', hello, reader)).capabilities.productionReady, true);
+    const dataOnly = await negotiateProductionPulse({}, '1313', hello, async () => ({ ...policy, interlockValidated: false }));
+    assert.ok(dataOnly.policy);
+    assert.deepEqual(dataOnly.capabilities, { version: 2, ready: true, productionReady: false });
+    process.env.GATEWAY_CONTROL_ENABLE = 'false';
+    const isolated = await negotiateProductionPulse({}, '1313', hello, reader);
+    assert.ok(isolated.policy);
+    assert.equal(isolated.capabilities.productionReady, false);
+  } finally { if (old === undefined) delete process.env.GATEWAY_CONTROL_ENABLE; else process.env.GATEWAY_CONTROL_ENABLE = old; }
   for (const invalid of [{ ...hello, version: 1 }, { ...hello, firmwareBuildId: 'b'.repeat(64) }, { ...hello, clockDriftPpm: 200 }]) {
     assert.equal((await negotiateProductionPulse({}, '1313', invalid, reader)).capabilities.ready, false);
   }

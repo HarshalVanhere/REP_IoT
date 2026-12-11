@@ -5,7 +5,7 @@ import { withMachineLock } from '../utils/machineLock.js';
 import { deliverV2Pulse } from './pulseV2Delivery.js';
 import { pulseProtocolCapabilities, negotiateProductionPulse } from './pulseProtocol.js';
 import { startPiClockSync } from './piClockSync.js';
-import { productionPulsePolicy } from './productionPulsePolicy.js';
+import { productionPulsePolicy, physicalControlPolicy } from './productionPulsePolicy.js';
 import { noteProductionClockReady, invalidateProductionClockCoverage } from './pulseReconciliation.js';
 import { recordExternalClockIncident, clearExternalClockIncident } from './clockIncidentLedger.js';
 import { clearLivePulseEvidence, noteLiveClockAnchor, noteCommittedLivePulse } from './livePulseEvidence.js';
@@ -194,7 +194,7 @@ function connectSerial(portPath, baudRate) {
         }
         if (payload.version === 2 && process.env.NODE_ENV === 'production') {
           const negotiated = await negotiateProductionPulse(db, gatewayMachineId, payload);
-          if (negotiated.capabilities.productionReady) {
+          if (negotiated.policy) {
             acceptedProductionPolicy = negotiated.policy;
             capabilities = negotiated.capabilities;
           }
@@ -203,7 +203,7 @@ function connectSerial(portPath, baudRate) {
         if (portInstance === openedPort && openedPort.isOpen) {
           v2Negotiated = capabilities.ready;
           openedPort.write(JSON.stringify({ command: 'protocol_capabilities', ...capabilities }) + '\n');
-          remoteResumeBuild = acceptedProductionPolicy?.firmwareBuildId ?? null;
+          remoteResumeBuild = capabilities.productionReady ? acceptedProductionPolicy?.firmwareBuildId ?? null : null;
           if (!wasNegotiated && v2Negotiated) stopClockSync.syncNow?.();
         }
         return;
@@ -331,7 +331,7 @@ export async function sendSerialCommand(machineId, command, deadlineOptions = nu
     throw new Error('Machine command unavailable on central server; use the machine gateway operator terminal');
   }
   if (command === 'resume') {
-    const policy = await productionPulsePolicy(db, machineId);
+    const policy = await physicalControlPolicy(db, machineId);
     if (!policy || policy.firmwareBuildId !== remoteResumeBuild) {
       throw new Error('Machine control is disabled pending mandatory interlock acceptance');
     }

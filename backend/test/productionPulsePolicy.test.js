@@ -4,13 +4,13 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { productionPulsePolicy } from '../src/services/productionPulsePolicy.js';
+import { productionPulsePolicy, physicalControlPolicy } from '../src/services/productionPulsePolicy.js';
 import { authorizationScopeDigest, canonicalAcceptance } from '../src/services/acceptanceRecord.js';
 
 test('production readiness requires an explicit signed, current machine acceptance and migrated database', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rep-v2-policy-'));
   const keys = ['NODE_ENV','PULSE_V2_PRODUCTION_ENABLE','PULSE_V2_ARCHIVE_TEST','PULSE_V2_SIMULATED_TRUST',
-    'PULSE_V2_TEST_DRIFT_PPM','SYNC_API_KEY','PULSE_V2_ACCEPTANCE_DIR','PULSE_V2_ACCEPTANCE_PUBLIC_KEY','IS_EDGE_GATEWAY','PULSE_V2_LIVE_CLOCK_MAX_RATE_PPM'];
+    'PULSE_V2_TEST_DRIFT_PPM','SYNC_API_KEY','PULSE_V2_ACCEPTANCE_DIR','PULSE_V2_ACCEPTANCE_PUBLIC_KEY','IS_EDGE_GATEWAY','PULSE_V2_LIVE_CLOCK_MAX_RATE_PPM','GATEWAY_CONTROL_ENABLE'];
   const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const payload = { version: 1, machineId: '1313', firmwareBuildId: 'a'.repeat(64), driftPpm: 431,
@@ -43,6 +43,16 @@ test('production readiness requires an explicit signed, current machine acceptan
     process.env.PULSE_V2_SIMULATED_TRUST = 'false'; process.env.PULSE_V2_PRODUCTION_ENABLE = 'false';
     assert.equal(await productionPulsePolicy(db, '1313'), null);
     process.env.PULSE_V2_PRODUCTION_ENABLE = 'true'; await store({ ...payload, interlockValidated: false });
+    assert.deepEqual(await productionPulsePolicy(db, '1313'), { ...payload, interlockValidated: false });
+    process.env.GATEWAY_CONTROL_ENABLE = 'true';
+    assert.equal(await physicalControlPolicy(db, '1313'), null);
+    await store(payload);
+    assert.deepEqual(await physicalControlPolicy(db, '1313'), payload);
+    process.env.GATEWAY_CONTROL_ENABLE = 'false';
+    assert.equal(await physicalControlPolicy(db, '1313'), null);
+    await store({ ...payload, clockValidated: false });
+    assert.equal(await productionPulsePolicy(db, '1313'), null);
+    await store({ ...payload, journalValidated: false });
     assert.equal(await productionPulsePolicy(db, '1313'), null);
     await store({ ...payload, expiresAt: '2000-01-01T00:00:00Z' }); assert.equal(await productionPulsePolicy(db, '1313'), null);
     await store(payload); assert.equal(await productionPulsePolicy({ ...db, isMock: true }, '1313'), null);

@@ -15,7 +15,7 @@ import { withMachineLock } from '../utils/machineLock.js';
 import { buildOeeReportRows, buildDowntimeReport, buildHourlyBreakdown, buildPlantSummary } from '../services/reportingService.js';
 import { ingestUncertainBatch } from '../services/uncertainArchiveSync.js';
 import { syncVerifiedPulse } from '../services/syncVerifiedPulse.js';
-import { productionPulsePolicy } from '../services/productionPulsePolicy.js';
+import { productionPulsePolicy, physicalControlPolicy } from '../services/productionPulsePolicy.js';
 import { acceptanceStatus } from '../services/acceptanceStatus.js';
 import { databaseClockAligned, recordExternalClockIncident, clearExternalClockIncident, ensureExternalClockSession, lockExternalClockSession } from '../services/clockIncidentLedger.js';
 import { ingestClockIncidents } from '../services/clockIncidentSync.js';
@@ -54,7 +54,7 @@ router.post('/gateway/control', async (req, res) => {
   const result = await executeGatewayCommand({ db, command, machineId: process.env.GATEWAY_MACHINE_ID,
     key: process.env.GATEWAY_CONTROL_KEY, maxClockSkewMs: Number(process.env.GATEWAY_CONTROL_MAX_CLOCK_SKEW_MS), withLock: withMachineLock, deadline, monotonic: () => performance.now(),
     authorizeResume: async c => {
-      if (!await productionPulsePolicy(db, c.machineId)) return false;
+      if (!await physicalControlPolicy(db, c.machineId)) return false;
       const [rows] = await db.query('SELECT active_schedule_id FROM machines WHERE id = ?', [c.machineId]);
       return !!rows[0]?.active_schedule_id && rows[0].active_schedule_id === c.scheduleId;
     },
@@ -294,7 +294,7 @@ router.post('/machines/:id/resume', requireAuth, requireRole('Operator', 'Superv
 
   // A resume energizes the physical interlock. Keep that path closed until
   // the independently signed acceptance confirms the mandatory interlock.
-  if (!await productionPulsePolicy(db, machineId)) {
+  if (!await physicalControlPolicy(db, machineId)) {
     return res.status(403).json({ error: 'Machine control is disabled pending mandatory interlock acceptance' });
   }
 

@@ -27,6 +27,10 @@ export async function negotiateProductionPulse(db, machineId, hello, policyReade
   if (hello?.version !== 2) return denied;
   const policy = await policyReader(db, machineId);
   if (!policy || hello.firmwareBuildId !== policy.firmwareBuildId || hello.clockDriftPpm !== policy.driftPpm) return denied;
-  return { policy, capabilities: { version: 2, ready: true, productionReady: true } };
+  // The installed firmware uses productionReady to permit Resume. Keep that
+  // wire flag false for data-only acceptance; archival delivery still carries
+  // the timestamp evidence needed for separately authorized counting.
+  const controlReady = policy.interlockValidated === true && process.env.GATEWAY_CONTROL_ENABLE === 'true';
+  return { policy, capabilities: { version: 2, ready: true, productionReady: controlReady } };
 }
 
