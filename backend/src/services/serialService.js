@@ -3,7 +3,7 @@ import { handlePulseMessage, handleStatusMessage, handleHeartbeatMessage } from 
 import { logger } from '../utils/logger.js';
 import { withMachineLock } from '../utils/machineLock.js';
 import { deliverV2Pulse } from './pulseV2Delivery.js';
-import { pulseProtocolCapabilities, negotiateProductionPulse } from './pulseProtocol.js';
+import { pulseProtocolCapabilities, negotiateProductionPulse, observedClockIdentity } from './pulseProtocol.js';
 import { startPiClockSync } from './piClockSync.js';
 import { productionPulsePolicy, physicalControlPolicy } from './productionPulsePolicy.js';
 import { noteProductionClockReady, invalidateProductionClockCoverage } from './pulseReconciliation.js';
@@ -89,6 +89,7 @@ function connectSerial(portPath, baudRate) {
   const gatewayMachineId = getGatewayMachineId();
   let v2Negotiated = false;
   let acceptedProductionPolicy = null;
+  let observedFirmware = null;
   let stopClockSync = () => {};
   const recovery = createSerialRecovery({
     isCurrent: () => portInstance === openedPort && openedPort.isOpen,
@@ -132,14 +133,15 @@ function connectSerial(portPath, baudRate) {
         if (db.isMock) throw new Error('Clock evidence requires durable MySQL');
         if (process.env.NODE_ENV === 'production') {
           const policy = await productionPulsePolicy(db, gatewayMachineId);
-          // Provisional ingestion may record raw exchange measurements without
-          // claiming firmware/drift acceptance or opening production coverage.
-          // Null firmware fields deliberately prevent later trusted attribution.
+          // Record observed firmware independently of acceptance. This does not
+          // open production clock coverage or confirm a trusted event timestamp.
+          // Missing/invalid hello identity remains null; never backfill old rows.
           if (!policy && !acceptedProductionPolicy && v2Negotiated &&
               process.env.PULSE_V2_EVENT_INGEST_ENABLE === 'true') {
-            await db.query('INSERT INTO v2_clock_sync_evidence (sync_id,machine_id,boot_id,sent_utc_ms,anchor_monotonic_ms,ntp_uncertainty_ms,round_trip_ms) VALUES (?,?,?,?,?,?,?)',
+            await db.query('INSERT INTO v2_clock_sync_evidence (sync_id,machine_id,boot_id,sent_utc_ms,anchor_monotonic_ms,ntp_uncertainty_ms,round_trip_ms,firmware_build_id,firmware_drift_ppm) VALUES (?,?,?,?,?,?,?,?,?)',
               [evidence.syncId, gatewayMachineId, evidence.bootId, evidence.sentUtcMs, evidence.anchorMonoMs,
-                evidence.ntpUncertaintyMs, evidence.roundTripMs]);
+                evidence.ntpUncertaintyMs, evidence.roundTripMs, observedFirmware?.firmwareBuildId ?? null,
+                observedFirmware?.driftPpm ?? null]);
             return;
           }
           if (!policy || !acceptedProductionPolicy || policy.firmwareBuildId !== acceptedProductionPolicy.firmwareBuildId ||
@@ -182,6 +184,7 @@ function connectSerial(portPath, baudRate) {
         const wasNegotiated = v2Negotiated;
         v2Negotiated = false;
         acceptedProductionPolicy = null;
+        observedFirmware = observedClockIdentity(payload);
         let capabilities = { version: 2, ready: false, productionReady: false };
         if (payload.version === 2) {
           // Event ingestion only needs the durable uncertain-event archive.

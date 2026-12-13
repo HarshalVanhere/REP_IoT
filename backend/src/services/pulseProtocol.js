@@ -1,5 +1,13 @@
 import { productionPulsePolicy } from './productionPulsePolicy.js';
 
+// Observation is not acceptance. Retain the device's advertised identity so
+// clock qualification can precede authorization, rather than depend on it.
+export function observedClockIdentity(hello) {
+  if (hello?.version !== 2 || !/^[a-f0-9]{64}$/.test(hello.firmwareBuildId || '') ||
+      !Number.isSafeInteger(hello.clockDriftPpm) || hello.clockDriftPpm <= 0 || hello.clockDriftPpm > 1000000) return null;
+  return { firmwareBuildId: hello.firmwareBuildId, driftPpm: hello.clockDriftPpm };
+}
+
 // Compatibility reports explicitly distinguish archival readiness from counting.
 // Do not advertise production-ready until time, history and reconciliation exist.
 export async function pulseProtocolCapabilities(db, { eventIngestEnabled = false } = {}) {

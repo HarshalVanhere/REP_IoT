@@ -14,13 +14,26 @@
     "softwareTests": "Existing isolated tests retained; data-only acceptance integration passed against disposable MySQL/HTTP, plus 19 focused tests"
   },
   "configurationToResolve": {
-    "installedFirmwareDriftPpm": 0,
-    "approvedMaximumDriftPpm": null,
-    "actualPpcAssignment": "Not assigned at last live check"
+    "installedFirmwareDriftPpm": 100,
+    "approvedMaximumDriftPpm": 100,
+    "driftApprovalScope": "Owner-selected provisional operating limit; measured qualification remains separate",
+    "actualPpcAssignment": "Waiting for PPC engineer; not a deployment blocker"
   },
   "constraints": [
     "Preserve production data and backward compatibility",
     "Keep physical control isolated",
     "Do not fabricate timing measurements or populate unknown qualification values"
-  ]
+  ],
+  "dataActivationProgress": {
+    "centralStage": "C:\\ProgramData\\REP_IoT\\data-activation-8808129c-d1f6-4956-8855-e485459259bb",
+    "centralScopeSha256": "9daada1d294c1a0c6c6cb0fc9ddc449f57a885fc6031c3a309ecafdd54d4cb64",
+    "centralSourceCutover": "Prepared; not executed",
+    "firmwareBuildId": "73d2816a4618a453944f7fa6efebb6e0ca98e169aea652a05b751708653ce251",
+    "piClockObservationFix": "Deployed; database healthy; STOP acknowledged; no control configuration change",
+    "tests": "22 affected clock, protocol and serial recovery tests passed",
+    "clockQualification": "Preferred NTP source corrected by owner using staged script; no clock step or service restart. Fresh firmware-identified 100 ppm samples observed. Bounded automatic observation is running; no acceptance signature generated before its result.",
+    "acceptanceSigned": false,
+    "physicalControlEnabled": false,
+    "chronyRepairBackup": "/var/backups/rep-iot/chrony-g77gza07"
+  }
 }

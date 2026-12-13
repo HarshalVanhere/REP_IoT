@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pulseProtocolCapabilities, negotiateProductionPulse } from '../src/services/pulseProtocol.js';
+import { pulseProtocolCapabilities, negotiateProductionPulse, observedClockIdentity } from '../src/services/pulseProtocol.js';
+
+test('clock identity can be observed before acceptance without granting production readiness', async () => {
+  const hello = { version: 2, firmwareBuildId: 'a'.repeat(64), clockDriftPpm: 100 };
+  assert.deepEqual(observedClockIdentity(hello), { firmwareBuildId: hello.firmwareBuildId, driftPpm: 100 });
+  const result = await negotiateProductionPulse({}, '1313', hello, async () => null);
+  assert.equal(result.policy, null);
+  assert.equal(result.capabilities.productionReady, false);
+  for (const invalid of [null, { ...hello, version: 1 }, { ...hello, firmwareBuildId: 'unknown' },
+    { ...hello, clockDriftPpm: 0 }, { ...hello, clockDriftPpm: -1 }, { ...hello, clockDriftPpm: '100' },
+    { ...hello, clockDriftPpm: 1.5 }, { ...hello, clockDriftPpm: 1000001 }]) {
+    assert.equal(observedClockIdentity(invalid), null);
+  }
+});
 
 function db({ mock = false, engine = 'InnoDB', keys = [{ COLUMN_NAME: 'event_id', NON_UNIQUE: 0 }], fail = false } = {}) {
   return { isMock: mock, async query(sql) {
