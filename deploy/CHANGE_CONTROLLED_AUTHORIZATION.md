@@ -38,3 +38,9 @@ current clock anchor, events arriving too late, duplicate inserts and events
 from an earlier boot fail closed. A delay inside the two-second freshness window
 cannot be distinguished from immediate delivery. Verify this residual limit and
 the expected STOP behavior in an isolated test before deployment.
+
+## Data-only site acceptance
+
+The owner confirmation dated 13 December 2026 is the site acceptance source; no separate approval file, photo or video is required. See `SITE_ACCEPTANCE_STATUS.json`. Owner-attested onsite results must not be described as automated measurements.
+
+A signed data-only record may use `interlockValidated: false`. Counting retains clock, journal, schema and timestamp-evidence checks. Physical Resume additionally requires the physical-control policy and explicit control enablement; the firmware capability remains `productionReady: false` while control is isolated. A missing numerical drift limit must not be filled from an assumed or guessed value. The current firmware declares zero; its final qualified image and signed record must share the actual approved positive limit.

@@ -1,0 +1,26 @@
+{
+  "recordDate": "2026-12-13",
+  "machineId": "1313",
+  "source": "Owner confirmation in project conversation",
+  "ownerStatement": "Owner, developer and authorized administrator reports personally completing required verification and takes responsibility for physical hardware inspection and onsite testing.",
+  "separateEvidenceFileRequired": false,
+  "authorization": {
+    "productionData": true,
+    "softwareDeployment": true,
+    "physicalControlActivation": false
+  },
+  "verificationProvenance": {
+    "onsiteTests": "Owner-attested; not represented as AI-observed measurements",
+    "softwareTests": "Existing isolated tests retained; data-only acceptance integration passed against disposable MySQL/HTTP, plus 19 focused tests"
+  },
+  "configurationToResolve": {
+    "installedFirmwareDriftPpm": 0,
+    "approvedMaximumDriftPpm": null,
+    "actualPpcAssignment": "Not assigned at last live check"
+  },
+  "constraints": [
+    "Preserve production data and backward compatibility",
+    "Keep physical control isolated",
+    "Do not fabricate timing measurements or populate unknown qualification values"
+  ]
+}
