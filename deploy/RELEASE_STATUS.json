@@ -38,7 +38,10 @@
       "centralDeployed": false,
       "gatewayStopAcknowledgedAt": "2026-12-10T04:40:05.109Z",
       "physicalControlEnabled": false
-    }
+    },
+    "latestObservedAt": "2026-12-13T09:14:42.811Z",
+    "latestHeartbeatAgeSeconds": 1,
+    "physicalControlEnabled": false
   },
   "central": {
     "baseRelease": "deployed",
@@ -58,10 +61,13 @@
     }
   },
   "firmware": {
-    "buildId": "03433df2b4bae9c0b00ff2bcaff99564715e9225c28304d14549145320f076ba",
-    "applicationSha256": "e46dc888aaf7270755c8bf3752d30a79e38ec97bca53d24c6f4611e842f7d15e",
+    "buildId": "73d2816a4618a453944f7fa6efebb6e0ca98e169aea652a05b751708653ce251",
+    "applicationSha256": "5412ce5fd4f3fb9532487e9040ba6a5ef347add366e6e4ce487446ccaab1e0c0",
     "verifiedDriftPpm": 0,
-    "status": "monitoring and qualification; not approved for verified production or physical control"
+    "status": "100 ppm provisional data firmware installed 2026-12-13; readback, identity, correlated STOP and normal journal recovery passed; permanent data acceptance not yet installed",
+    "configuredProvisionalDriftPpm": 100,
+    "backupDirectory": "/home/rep/rep-iot-stage/data100-recovery-20261213T073226Z",
+    "offDeviceFlashBackupVerified": true
   },
   "validation": {
     "newStationSchemaAndAdminIntegration": "passed on disposable MySQL; no demo data; repeat provisioning preserves existing account",
