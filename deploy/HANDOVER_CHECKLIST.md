@@ -63,3 +63,14 @@ migrations. No live Pi or central backend deployment was performed. Keep
 physical control disabled and do not claim production V2 counting is live until
 the measured firmware-specific limit, signed data-only acceptance, compatible
 schema and coordinated host deployment are all verified.
+
+The source commit `eea9e9841de703e08ea35642ee2991584c03540a` was pushed on
+13 December 2026, triggering provider deployments. GitHub records Vercel as
+succeeded, but the site is SSO-protected so application behavior could not be
+verified. Render's deployment failed; its `/api/health` endpoint returned no
+response during a 100-second check. Railway reported success followed by
+failure. Provider deployment logs require authenticated dashboard access and
+were not available, so the failure causes remain unresolved. Do not treat
+these source-provider statuses as Pi/central deployment or live production
+activation. Diagnose the provider failures and verify protected runtime access
+before claiming the hosted deployment is ready.

@@ -93,7 +93,7 @@
       "firmwareBuildIdentityPresent": false,
       "productionClockAcceptance": "insufficient; installed firmware drift remains zero and approved positive maximum remains unset"
     },
-    "liveDeployment": "Not performed; target host access and runtime configuration were unavailable",
+    "liveDeployment": "Source commit eea9e9841de703e08ea35642ee2991584c03540a was pushed. Provider records: Vercel production deployment succeeded but the site is SSO-protected and runtime behavior is unverified; Render deployment failed and https://rep-iot-backend.onrender.com/api/health returned no response within 100 seconds; Railway reported success followed by failure. Provider logs require authenticated dashboard access and were unavailable, so failure causes are unresolved. No Pi or central runtime deployment was performed.",
     "physicalControl": "Disabled; no change made"
   },
   "siteApproval": "Explicit owner approval in project conversation; no separate approval document required",
@@ -104,6 +104,7 @@
     "Qualified final firmware and signed change-controlled acceptance installation",
     "Actual job/operator assignment and witnessed verified production interval",
     "Data-only V2 counting has not been enabled on a live Pi/central pair; the available clock dataset is not firmware-identified and no approved positive drift limit or signed machine acceptance is present",
+    "Provider deployment for source commit eea9e9841de703e08ea35642ee2991584c03540a is not verified: Render and Railway latest statuses are failure, Vercel is SSO-protected, and provider logs are unavailable",
     "Final physical commissioning and common release promotion; serial recovery correction deployed on Pi, central remains on d1f2444956cb9927"
   ],
   "handoverReadiness": "Data-only source changes validated locally; production counting deployment remains blocked by firmware-specific clock acceptance, live host/schema verification and coordinated deployment"
