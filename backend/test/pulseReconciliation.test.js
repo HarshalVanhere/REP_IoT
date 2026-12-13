@@ -56,7 +56,11 @@ test('lost serial ACK, replay, attribution, and central retry preserve one ident
   const central = { async query(sql, args) {
     if (sql.startsWith('SELECT machine_id')) return [saved ? [saved] : []];
     if (sql.startsWith('SELECT segment_start')) return [[{ segment_start: new Date(utc - 60000), active_schedule_id: 7 }]];
-    if (sql.startsWith('INSERT')) { saved = { machine_id: args[0], event_timestamp_ms: args[6], cycle_time: args[2], is_good: args[3], part_schedule_id: args[4], event_uncertainty_ms: args[7] }; return [{ affectedRows: 1 }]; }
+    if (sql.startsWith('INSERT')) {
+      if (saved) throw Object.assign(Error('duplicate'), { code: 'ER_DUP_ENTRY' });
+      saved = { machine_id: args[0], event_timestamp_ms: args[6], cycle_time: args[2], is_good: args[3], part_schedule_id: args[4], event_uncertainty_ms: args[7] };
+      return [{ affectedRows: 1 }];
+    }
     if (sql.startsWith('UPDATE')) { ++count; return [{ affectedRows: 1 }]; }
     throw Error(`Unexpected SQL ${sql}`);
   } };
@@ -84,7 +88,11 @@ test('simulated Pi promotion is selected for central sync and a retry is idempot
   const central = { async query(sql, args) {
     if (sql.startsWith('SELECT machine_id')) return [saved ? [saved] : []];
     if (sql.startsWith('SELECT segment_start')) return [[{ segment_start: new Date(utc - 60000), active_schedule_id: 7 }]];
-    if (sql.startsWith('INSERT')) { saved = { machine_id: args[0], event_timestamp_ms: args[6], cycle_time: args[2], is_good: args[3], part_schedule_id: args[4], event_uncertainty_ms: args[7] }; return [{ affectedRows: 1 }]; }
+    if (sql.startsWith('INSERT')) {
+      if (saved) throw Object.assign(Error('duplicate'), { code: 'ER_DUP_ENTRY' });
+      saved = { machine_id: args[0], event_timestamp_ms: args[6], cycle_time: args[2], is_good: args[3], part_schedule_id: args[4], event_uncertainty_ms: args[7] };
+      return [{ affectedRows: 1 }];
+    }
     if (sql.startsWith('UPDATE')) { ++centralCount; return [{ affectedRows: 1 }]; }
     throw Error(`Unexpected SQL ${sql}`);
   } };
@@ -135,7 +143,11 @@ test('historical Pi correction propagates with one central correction across ret
     if (sql.startsWith('SELECT machine_id')) return [saved ? [saved] : []];
     if (sql.startsWith('SELECT segment_start')) return [[{ segment_start: new Date(utc + 60000), active_schedule_id: 8 }]];
     if (sql.startsWith('SELECT id, part_name')) return [[{ id: 10, part_name: 'A', operator: 'op', shift: 'Shift A', schedule_id: 7 }]];
-    if (sql.startsWith('INSERT INTO pulses')) { saved = { machine_id: args[0], event_timestamp_ms: args[6], cycle_time: args[2], is_good: args[3], part_schedule_id: args[4], event_uncertainty_ms: args[7] }; return [{ affectedRows: 1 }]; }
+    if (sql.startsWith('INSERT INTO pulses')) {
+      if (saved) throw Object.assign(Error('duplicate'), { code: 'ER_DUP_ENTRY' });
+      saved = { machine_id: args[0], event_timestamp_ms: args[6], cycle_time: args[2], is_good: args[3], part_schedule_id: args[4], event_uncertainty_ms: args[7] };
+      return [{ affectedRows: 1 }];
+    }
     if (sql.startsWith('INSERT INTO production_records')) { ++corrections; return [{ affectedRows: 1 }]; }
     if (sql.startsWith('UPDATE machines')) { ++liveCount; return [{ affectedRows: 1 }]; }
     throw Error(`Unexpected SQL ${sql}`);

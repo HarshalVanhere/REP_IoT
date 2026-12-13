@@ -7,8 +7,8 @@
 #include "esp_task_wdt.h"
 #include <LittleFS.h>
 
-// Archival v2 is a bench-only mode until productionReady is implemented end-to-end.
-// A production build must not opt in to this mode.
+// V2 event archival is independent of productionReady, which remains the
+// separate firmware capability required for remote Resume.
 #ifndef PULSE_V2_ARCHIVE_TEST
 #define PULSE_V2_ARCHIVE_TEST 0
 #endif

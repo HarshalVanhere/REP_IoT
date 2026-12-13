@@ -3,6 +3,7 @@ import { getShiftForTimestamp, toDateOnlyString } from '../config/shifts.js';
 import { withMachineLock } from '../utils/machineLock.js';
 import { runTransaction } from './transactionRetry.js';
 import { productionPulsePolicy } from './productionPulsePolicy.js';
+import { noteVerifiedDataActivity } from './dataActivity.js';
 import { logger } from '../utils/logger.js';
 import { startClockSession, renewClockSession, recordClockIncident, queueClockSessionIncident, flushClockIncidentSpool, auditClockIncidentBatch, databaseClockAligned } from './clockIncidentLedger.js';
 
@@ -148,12 +149,17 @@ async function reconcilePulse(db, eventId, maxUncertaintyMs, driftPpm, productio
       const anchorMs = anchor?.effective_at ? new Date(anchor.effective_at).getTime() : NaN;
       const sameTime = before.length > 1 && new Date(before[1].effective_at).getTime() === anchorMs;
       const historicSegmentStart = anchor?.segment_start ? new Date(anchor.segment_start).getTime() : NaN;
+      // Data-only mode trusts complete durable PPC history, not relay status
+      // continuity across restart. Event clock proof is still process-current.
+      const needsFreshStatusObservation = productionPolicy?.interlockValidated !== false;
       if (!coverage.length || !anchor || !Number.isFinite(anchorMs) || sameTime || during.length ||
-          (productionPolicy && (productionObservationStartMs === null || anchorMs < productionObservationStartMs)) ||
+          (productionPolicy && needsFreshStatusObservation &&
+            (productionObservationStartMs === null || anchorMs < productionObservationStartMs)) ||
           !Number.isFinite(historicSegmentStart) || earliest < historicSegmentStart) {
         return 'uncertain';
       }
       const result = attributePulse({ earliestMs: earliest, latestMs: latest, historyComplete: true,
+        requireRunningState: productionPolicy?.interlockValidated !== false,
         statuses: [{ status: anchor.observed_status, startMs: anchorMs, endMs: latest + 1 }],
         schedules: anchor.schedule_id == null ? [] : [{ id: Number(anchor.schedule_id), startMs: anchorMs, endMs: latest + 1 }] });
       if (result.kind === 'stopped') {
@@ -183,6 +189,8 @@ async function reconcilePulse(db, eventId, maxUncertaintyMs, driftPpm, productio
         const [updated] = await c.query('UPDATE machines SET production_count = production_count + 1, good_count = good_count + 1, last_pulse = CASE WHEN last_pulse IS NULL OR last_pulse < ? THEN ? ELSE last_pulse END WHERE id = ?',
           [new Date(utc), new Date(utc), e.machine_id]);
         if (updated.affectedRows !== 1) throw new Error('Machine counter update failed');
+        if (productionPolicy?.interlockValidated === false)
+          await noteVerifiedDataActivity(c, { machineId: e.machine_id, eventTimeMs: utc, uncertaintyMs: uncertainty });
       } else {
         await c.query("INSERT INTO production_records (machine_id, part_name, operator, shift, target, production_count, good_count, scrap_count, reset_reason, reset_by, start_time, end_time, schedule_id) VALUES (?, ?, ?, ?, 0, 1, 1, 0, 'v2_correction', 'system', ?, ?, ?)",
           [e.machine_id, snapshot.part_name, snapshot.operator, getShiftForTimestamp(new Date(utc)), new Date(utc), new Date(utc), snapshot.schedule_id]);
@@ -258,7 +266,10 @@ export function startProductionReconciliation(db, logger, intervalMs = 5000, onC
       await flushProductionClockIncidents(db);
       const [incidents] = await db.query("SELECT incident_id FROM v2_clock_incidents WHERE audit_state='pending' ORDER BY created_at LIMIT 1");
       if (incidents.length) await auditClockIncidentBatch(db, incidents[0].incident_id);
-      const [events] = await db.query("SELECT event_id,machine_id FROM uncertain_pulse_events WHERE resolution='uncertain' AND event_id > ? ORDER BY event_id LIMIT 50", [cursor]);
+      // Old unqualified events cannot meet this process's coverage boundary.
+      // Keep them intact, but do not let their UUID order delay fresh counting.
+      if (productionObservationStartMs === null) return;
+      const [events] = await db.query("SELECT event_id,machine_id FROM uncertain_pulse_events WHERE resolution='uncertain' AND utc_candidate_ms >= ? AND event_id > ? ORDER BY event_id LIMIT 50", [productionObservationStartMs, cursor]);
       for (const e of events) if (await reconcileProductionPulse(db, e.event_id) === 'counted') await onCounted(e.machine_id);
       cursor = events.length === 50 ? events[events.length - 1].event_id : '';
     } catch (error) { logger.warn(`Production v2 reconciliation failed: ${error.message}`); }

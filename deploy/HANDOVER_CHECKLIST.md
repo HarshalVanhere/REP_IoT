@@ -32,3 +32,34 @@ This is the working completion record for release `d1f2444956cb9927`, not a cert
 9. Add the final receipts and Pi configuration export to the recovery manifest, verify the completed archive and only then remove predecessor recovery backups. Preserve the owner-controlled signing key separately.
 
 Do not re-run completed fleet/load/regression tests unless a changed component or actual failure makes them relevant. No routine source-code edits are required for another equivalent CNC: use the common qualified image, a unique station configuration/profile and that machine's installation checks.
+
+## Data-only V2 follow-up — 13 December 2026
+
+The source now separates verified data counting from physical control. A signed
+data-only acceptance can count fresh, uniquely identified events only when
+timestamp evidence, migration-backed PPC history, schedule attribution and
+transactional database checks pass. The isolated relay status is not treated as
+proof that the independent CNC is producing. A verified recent event may update
+reporting status; that update sends no command. Physical Resume remains behind
+the separate physical-control policy and `GATEWAY_CONTROL_ENABLE`.
+
+The 13 December clock dataset at `build-check/clock-evidence-20261213.json`
+contains 8,981 exchanges across nine ESP32 boots. Compared with 100 ppm, the
+five boots with at least one 12-hour window have all observed windows within the
+comparison limit. Four boots have no 12-hour window. The rows contain no
+firmware build identity, and 100 ppm is not approved by the site record. The
+strict validator therefore reports the dataset as insufficient for production
+authorization; it must not be used to fill the missing signed firmware limit.
+The earlier `clock-assessment-100ppm-20261213.json` report is superseded because
+it marked this incomplete multi-boot dataset supported. The stricter rerun is
+`build-check/clock-assessment-current.json`. The installed firmware's recorded
+drift remains zero.
+
+Validation on this source: all 37 backend test files ran (108 passed, 5
+disposable-MySQL integration tests skipped because the configured disposable
+server was not available); all 13 firmware Python tests passed; the frontend
+production build passed. These checks do not deploy code or apply database
+migrations. No live Pi or central backend deployment was performed. Keep
+physical control disabled and do not claim production V2 counting is live until
+the measured firmware-specific limit, signed data-only acceptance, compatible
+schema and coordinated host deployment are all verified.

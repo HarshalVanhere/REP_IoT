@@ -283,14 +283,17 @@ test('full application schema: serial event to central HTTP dashboard and histor
       assert.ok(initialIncidents.some(row => row.reason === 'serial_interruption'));
       await pi.query("UPDATE machines SET status='Stopped' WHERE id='1313'");
       await new Promise(resolve => setTimeout(resolve, 5));
-      await pi.query("UPDATE machines SET status='Running' WHERE id='1313'");
+      await pi.query("UPDATE machines SET status='Stopped' WHERE id='1313'");
       await pi.query("UPDATE v2_machine_history SET effective_at=effective_at-INTERVAL 1 DAY WHERE machine_id='1313'");
       assert.equal(await reconcileProductionPulse(db, prodId), 'uncertain');
       await pi.query("UPDATE v2_machine_history SET effective_at=effective_at+INTERVAL 1 DAY WHERE machine_id='1313'");
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, prodUtc - Date.now() + 500)));
       let broadcastCount = 0;
       workerTimer = startProductionReconciliation(db, { warn() {} }, 25, async () => { ++broadcastCount; });
       for (let i = 0; i < 100 && broadcastCount === 0; i++) await new Promise(resolve => setTimeout(resolve, 25));
       clearInterval(workerTimer); workerTimer = null; assert.equal(broadcastCount, 1);
+      const [[dataActivity]] = await pi.query("SELECT status FROM machines WHERE id='1313'");
+      assert.equal(dataActivity.status, 'Running');
       await auditClockIncidentBatch(db, abandonedSession);
       const [[restartAudit]] = await pi.query('SELECT outcome FROM v2_clock_event_audits WHERE incident_id=? AND event_id=?', [abandonedSession, id]);
       assert.equal(restartAudit.outcome, 'needs_review');
@@ -454,6 +457,10 @@ test('full application schema: serial event to central HTTP dashboard and histor
       const [[dbIncident]] = await pi.query('SELECT reason FROM v2_clock_incidents WHERE session_id=?', [dbSession.session_id]);
       assert.equal(dbIncident.reason, 'database_clock_invalid');
       await ready();
+      // Retain the controlled-machine stop semantics in this separate fixture phase.
+      const controlledAcceptance = { ...accepted, interlockValidated: true };
+      await writeFile(join(acceptanceDir, '1313.json'), JSON.stringify({ payload: controlledAcceptance,
+        signature: sign(null, Buffer.from(JSON.stringify(controlledAcceptance)), privateKey).toString('base64') }));
       // A status transition committed while reconciliation waits on the machine
       // row must be observed before deciding whether this event can count.
       await pi.query("UPDATE machines SET status='Running',active_schedule_id=7,segment_start=NOW() WHERE id='1313'");
@@ -470,6 +477,8 @@ test('full application schema: serial event to central HTTP dashboard and histor
       } finally { lock.release(); }
       const [[raceRows]] = await pi.query('SELECT COUNT(*) AS count FROM pulses WHERE event_id=?', [raceId]);
       assert.equal(raceRows.count, 0);
+      await writeFile(join(acceptanceDir, '1313.json'), JSON.stringify({ payload: accepted,
+        signature: sign(null, Buffer.from(JSON.stringify(accepted)), privateKey).toString('base64') }));
       // Concurrent close and delayed event: the old segment receives a single
       // correction while the newly opened live segment stays at zero.
       await pi.query("UPDATE machines SET status='Running',active_schedule_id=7,segment_start=NOW(),production_count=1,good_count=1 WHERE id='1313'");

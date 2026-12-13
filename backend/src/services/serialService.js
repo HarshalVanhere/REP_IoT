@@ -288,6 +288,11 @@ function connectSerial(portPath, baudRate) {
         await withMachineLock(gatewayMachineId, () => handlePulseMessage(gatewayMachineId, { cycleTime, isGood: true }));
       } else if (payload.type === 'status') {
         const status = payload.status;
+        const dataPolicy = await productionPulsePolicy(db, gatewayMachineId);
+        if (dataPolicy?.interlockValidated === false) {
+          logger.debug(`Serial isolated permit state for ${gatewayMachineId}: ${status}; production activity is event-derived.`);
+          return;
+        }
         logger.info(`🔌 Serial: Status telemetry -> "${status}" for ${gatewayMachineId}`);
         await withMachineLock(gatewayMachineId, () => handleStatusMessage(gatewayMachineId, status));
       } else {

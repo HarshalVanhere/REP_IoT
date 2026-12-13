@@ -10,6 +10,13 @@ test('only a single complete historical running schedule is countable', () => {
 test('a historical stop is kept separate from counts', () => {
   assert.deepEqual(attributePulse({ ...base, statuses: [{ status: 'Stopped', startMs: 0, endMs: 300 }] }), { kind: 'stopped' });
 });
+
+test('data-only cycle evidence is independent of isolated permit state but still requires a schedule', () => {
+  const dataOnly = { ...base, requireRunningState: false, statuses: [{ status: 'Stopped', startMs: 0, endMs: 300 }] };
+  assert.deepEqual(attributePulse(dataOnly), { kind: 'countable', scheduleId: 5 });
+  assert.deepEqual(attributePulse({ ...dataOnly, schedules: [] }), { kind: 'uncertain' });
+  assert.deepEqual(attributePulse({ ...dataOnly, historyComplete: false }), { kind: 'uncertain' });
+});
 test('incomplete history, boundaries and overlaps remain uncertain', () => {
   for (const change of [
     { historyComplete: false },
