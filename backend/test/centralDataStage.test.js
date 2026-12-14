@@ -20,7 +20,7 @@ test('central cutover preflight accepts matching scope and rejects changed sourc
       fs.copyFileSync(path.join(backendRoot, 'src/services', name), path.join(stage, 'src/services', name));
     }
     const environment = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
-      !/^(PULSE_|SERIAL_|GATEWAY_|DB_|NODE_|IS_EDGE_GATEWAY$|CLOUD_BACKEND_URL$|SYNC_API_KEY$|FLEET_PROFILE_DIR$)/.test(k)));
+      !/^(PULSE_|SERIAL_|GATEWAY_|DB_|NODE_|IS_EDGE_GATEWAY$|CLOUD_BACKEND_URL$|SYNC_API_KEY$|FLEET_PROFILE_DIR$|PROGRAMDATA$)/i.test(k)));
     environment.ProgramData = path.join(fixture, 'programdata');
     const target = path.join(environment.ProgramData, 'REP_IoT', 'acceptance-data-100ppm');
     const settings = { NODE_ENV: 'production', IS_EDGE_GATEWAY: 'false', GATEWAY_CONTROL_ENABLE: 'false',
@@ -32,7 +32,8 @@ test('central cutover preflight accepts matching scope and rejects changed sourc
       acceptanceDirectory: target, controlEnabled: false }));
     const run = () => spawnSync(process.execPath, [path.resolve(backendRoot, '../deploy/verify-central-data-stage.cjs'), backend, stage],
       { env: environment, encoding: 'utf8' });
-    assert.equal(run().status, 0);
+    const valid = run();
+    assert.equal(valid.status, 0, valid.stderr || valid.stdout);
     fs.appendFileSync(path.join(backend, '.env'), 'GATEWAY_CONTROL_ENABLE=true\n');
     assert.match(run().stderr, /control already disabled/);
     fs.writeFileSync(path.join(backend, '.env'), 'NODE_ENV=production\nIS_EDGE_GATEWAY=false\n');
