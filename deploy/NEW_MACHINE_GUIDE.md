@@ -1,10 +1,12 @@
 # Adding a new CNC to REP_IoT V2
 
-For the installation technician and platform administrator. Prepared 9 December 2026.
+For the installation technician and platform administrator. Updated 14 December 2026.
 
 Use **one Raspberry Pi, one ESP32 and one local database per CNC**. Reuse the common software and qualified firmware; station identity and credentials are configuration, not source-code changes. Central remains the existing shared server. Do not reinstall central or copy machine 1313's database or secrets to a new station.
 
-**Release status:** the software handover package is `d1f2444956cb9927`. The currently supplied firmware under `current-installed-unqualified` is for monitoring/qualification, not an approved full-production image. Complete the outstanding platform qualification before using it for verified production/control. After qualification, equivalent installations reuse the approved image and applicable evidence; each CNC still needs its own wiring and commissioning checks.
+**Current data release:** use the new-machine package and its `SHA256SUMS.txt`, not the older `current-installed-unqualified` image. The ESP32 application build is `73d2816a4618a453944f7fa6efebb6e0ca98e169aea652a05b751708653ce251`; application SHA-256 is `5412ce5fd4f3fb9532487e9040ba6a5ef347add366e6e4ce487446ccaab1e0c0`. It uses the owner-selected provisional 100 ppm clock budget. Pilot observation passed with 547 identified samples and two qualifying 12-hour windows; this is not an environmental guarantee or qualification of every new board. Permanent data-only acceptance is installed on the pilot and central. Physical IoT control remains disabled.
+
+**Machine 1313 is under PM and is not required for the next installation.** Leave its configuration and data untouched. Onboard the next CNC with its own identity, credentials and acceptance. Do not copy the pilot database, signed acceptance or TLS private key. Keep the existing central service; adding a machine profile does not require reinstalling central or changing core source code.
 
 ## 1. Collect the installation details
 
@@ -49,7 +51,7 @@ sudo apt-get install mariadb-server chrony nginx python3 python3-venv
 sudo timedatectl set-timezone Asia/Kolkata
 ```
 
-Configure Chrony with the site's trusted, reachable time sources. Extract the verified release into `/home/rep/REP_IoT` for the standard `rep` account; adapt installation paths consistently if another account is used. Verify the archive against its recorded SHA-256 before extraction.
+Configure Chrony with the site's trusted, reachable time sources. The gateway rejects a reference older than 120 seconds; configure normal polling within that interval (the current site setting is `minpoll 4 maxpoll 5`). Do not force preference for an unreachable source or step a running production clock as a recovery shortcut. Extract the verified release into `/home/rep/REP_IoT` for the standard `rep` account; adapt installation paths consistently if another account is used. Verify the archive against its recorded SHA-256 before extraction.
 
 ```sh
 cd /home/rep/REP_IoT/backend
@@ -70,7 +72,7 @@ Apply migrations `001` through `012` in order with the database administration c
 
 ## 4. Generate this station's configuration
 
-Use the approved application binary and its actual manifest values. Create `station.json`:
+Use `firmware/release/esp32_cnc_monitor.ino.bin` and the supplied manifest values. Create `station.json`:
 
 ```json
 {
@@ -107,6 +109,8 @@ The fragment enables event ingestion and initially disables verified-production,
 
 If the installed image and board already match the approved manifest, retain them. Otherwise use the release's **board-specific flashing manifest**, bootloader, partition table and application. A blank board needs all required components; application-only flashing is insufficient.
 
+The package includes the matched 4 MB classic-ESP32 merged image and original build manifest. Read `firmware/release/FLASHING.md` before flashing. It is not an ESP32-S3/C3 image, and the merged image must not overwrite an existing production board's journal.
+
 For an existing board, arrange a pulse-safe interval, stop its gateway, and preserve flash/journal before writing. Verify the written application against the release image and record the negotiated build ID after reconnect. Never erase the journal to hide an error. The pilot's application offset `0x10000` is not a universal flashing instruction for all ESP32 boards.
 
 The build ID identifies software. Station identity comes from `GATEWAY_MACHINE_ID` plus the dedicated serial connection; do not edit the sketch's legacy machine string per CNC. See [firmware procedure](HANDOVER_GUIDE.md#2-firmware-and-pi-to-esp32-connection) for the verified pilot layout example.
@@ -142,6 +146,10 @@ Create the real production date/shift, part or operation, target, ideal cycle ti
 **No schedule or operator means “Waiting for production.”** Capture and archival can continue independently, but events must not be attributed to a fabricated job or operator. Keep uncertain events separate from verified counts/OEE.
 
 ## 9. Commission and authorize once
+
+Data and physical control are separate approvals. A data-only record uses `interlockValidated: false`, `expiresAt: null`, and `reviewPolicy: "change-controlled"`; it can enable verified data processing while control remains isolated. Do not wait for the pilot's PM completion to commission a different station. Use the existing acceptance installer with this station's actual Pi/central scopes and the site public key; the signing private key stays with the owner.
+
+For the new board, the supplied `observe-clock-qualification.cjs` records actual firmware-identified clock evidence without enabling production or modifying the database. Run it with this station's backend path, protected output directory, build ID and approved limit. Reuse applicable journal/software evidence; record any new board-specific checks honestly. Missing PPC/operator assignment remains a waiting state, not failed installation.
 
 Reuse accepted platform, load, replay and firmware qualification evidence within its approved hardware/software scope. Do not repeat fleet regression testing for each installation. Complete this station's checks in one coordinated session:
 

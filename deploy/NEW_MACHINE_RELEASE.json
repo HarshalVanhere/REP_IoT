@@ -1,0 +1,21 @@
+{
+  "date": "2026-12-14",
+  "purpose": "New-machine onboarding; no changes to pilot 1313 during PM",
+  "archive": "REP-IoT-V2-4dc8a8acc3591f88.zip",
+  "sha256": "7e20141ee0a36a00d8fdf8e1f9dfe70d1e323f0db732f725876af1ac3b550d14",
+  "verifiedFiles": 115,
+  "dashboardBuild": "Passed; clean environment, no production .env loaded",
+  "firmwareBuildId": "73d2816a4618a453944f7fa6efebb6e0ca98e169aea652a05b751708653ce251",
+  "applicationSha256": "5412ce5fd4f3fb9532487e9040ba6a5ef347add366e6e4ce487446ccaab1e0c0",
+  "firmwareTarget": "Classic ESP32, 4 MB; verify new board compatibility before flashing",
+  "controlEnabledByDefault": false,
+  "productionCredentialsIncluded": false,
+  "stationInputsPending": [
+    "new machine ID",
+    "reserved Pi IP",
+    "actual serial device identity after connection"
+  ],
+  "centralReinstallationRequired": false,
+  "coreSourceChangesPerMachineRequired": false,
+  "commissioning": "Each station requires its own configuration, credentials, acceptance and actual signal/control checks; pilot acceptance is not transferable"
+}
