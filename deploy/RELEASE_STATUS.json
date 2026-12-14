@@ -117,7 +117,7 @@
   "currentDataActivation": {
     "centralStage": "C:\\ProgramData\\REP_IoT\\data-activation-8808129c-d1f6-4956-8855-e485459259bb",
     "centralScopeSha256": "9daada1d294c1a0c6c6cb0fc9ddc449f57a885fc6031c3a309ecafdd54d4cb64",
-    "centralSourceCutover": "Signed package prepared for previously approved stage; awaits Windows execution",
+    "centralSourceCutover": "PASS reported by owner: source deployed, signed policy accepted, database connected; physical control remains disabled",
     "firmwareBuildId": "73d2816a4618a453944f7fa6efebb6e0ca98e169aea652a05b751708653ce251",
     "piClockObservationFix": "Deployed; database healthy; STOP acknowledged; no control configuration change",
     "tests": "22 affected clock, protocol and serial recovery tests passed",
@@ -126,10 +126,13 @@
     "physicalControlEnabled": false,
     "chronyRepairBackup": "/var/backups/rep-iot/chrony-g77gza07",
     "piDataAuthorizationActive": true,
-    "centralDataAuthorizationActive": false,
+    "centralDataAuthorizationActive": true,
     "acceptanceId": "data-1313-100ppm-20261214",
     "edgeScopeSha256": "b762ccd65f33e9c22e12de169087f951eb753000c6bcd15770fe2556dc0ab541",
     "piActivationRollback": "/home/rep/rep-iot-stage/signed-data-activation-20261214/prepared/env.before",
-    "currentProductionState": "Waiting for actual PPC/operator assignment; no fabricated production counts"
+    "currentProductionState": "Waiting for actual PPC/operator assignment; no fabricated production counts",
+    "centralActivationEvidence": "Owner-pasted prepare/verify and final PASS output in project conversation",
+    "centralActivationRollback": "C:\\ProgramData\\REP_IoT\\data-activation-8808129c-d1f6-4956-8855-e485459259bb\\source-cutover-bfc8330a-a940-4100-9941-3dcdd7086cfa",
+    "postCentralConnectivityCheck": "Pi SSH connection timed out from workstation; post-cutover end-to-end synchronization not independently verified"
   }
 }
